@@ -226,7 +226,7 @@ function SignerRow({
                 Reminded {plural(signer.reminderCount, "time")}
                 {signer.lastReminderAt ? (
                   <>
-                    , last{" "}
+                    , most recently{" "}
                     <time dateTime={signer.lastReminderAt} title={formatFullDateTime(signer.lastReminderAt)}>
                       {relativeTime(signer.lastReminderAt, now)}
                     </time>
