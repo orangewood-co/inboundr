@@ -14,7 +14,11 @@ export interface SignTheme {
   accent: string
   /** Text on `accent`; at least 4.5:1 against it. */
   onAccent: string
-  /** Accent for text, borders and icons on white; at least 4.5:1 against white. */
+  /**
+   * Accent for text, borders and icons. At least 4.5:1 against `accentSoft`
+   * laid over white, the darkest surface it is drawn on (the "Signature
+   * requested" pill, required fields on hover), and so against white too.
+   */
   accentText: string
   accentSoft: string
   accentRing: string
@@ -91,14 +95,23 @@ function fromHsl(h: number, s: number, l: number): Rgb {
   ]
 }
 
-/** Darkens a color until it reaches the given contrast against white. */
-function darkenForWhite(rgb: Rgb, ratio: number): Rgb {
+/** Darkens a color until it reaches the given contrast against `background(color)`. */
+function darken(rgb: Rgb, ratio: number, background: (color: Rgb) => Rgb): Rgb {
   const [h, s, start] = toHsl(rgb)
   let color = rgb
-  for (let l = start; contrast(color, WHITE) < ratio && l > 0; l -= 0.02) {
+  for (let l = start; contrast(color, background(color)) < ratio && l > 0; l -= 0.02) {
     color = fromHsl(h, s, Math.max(0, l))
   }
   return color
+}
+
+const darkenForWhite = (rgb: Rgb, ratio: number) => darken(rgb, ratio, () => WHITE)
+
+const SOFT_ALPHA = 0.08
+
+/** `rgb` at `alpha` over white, rounded down: browsers round either way, and darker is the safe side. */
+function overWhite(rgb: Rgb, alpha: number): Rgb {
+  return rgb.map((channel) => Math.floor(channel * alpha + 255 * (1 - alpha))) as Rgb
 }
 
 const hex = (rgb: Rgb) => `#${rgb.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`
@@ -120,12 +133,13 @@ export function signTheme(primaryColor: string | null): SignTheme {
     onAccent = WHITE
   }
 
-  const accentText = darkenForWhite(brand, 4.5)
+  // The tint is made from the text color itself, so it is recomputed as the text darkens.
+  const accentText = darken(brand, 4.5, (color) => overWhite(color, SOFT_ALPHA))
   return {
     accent: hex(accent),
     onAccent: hex(onAccent),
     accentText: hex(accentText),
-    accentSoft: alpha(accentText, 0.08),
+    accentSoft: alpha(accentText, SOFT_ALPHA),
     accentRing: alpha(accentText, 0.32),
   }
 }

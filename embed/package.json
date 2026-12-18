@@ -15,6 +15,7 @@
     "@fontsource/caveat": "^5.3.1",
     "@fontsource/great-vibes": "^5.3.1",
     "@fontsource/homemade-apple": "^5.3.1",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@fontsource/sacramento": "^5.3.1",
     "@tailwindcss/vite": "^4.2.1",
     "libphonenumber-js": "^1.13.7",

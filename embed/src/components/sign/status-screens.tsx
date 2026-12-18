@@ -167,8 +167,15 @@ export function StatusScreen({ session }: { session: SigningSession }) {
   )
 }
 
+interface DocumentScreenProps {
+  token: string
+  session: SigningSession
+  /** Reads the session again, for when the document is withheld (voided since). */
+  refreshSession: () => Promise<SigningSession | null>
+}
+
 /** Signed (waiting on others) and completed: a summary above the document as it stands. */
-export function DocumentScreen({ token, session }: { token: string; session: SigningSession }) {
+export function DocumentScreen({ token, session, refreshSession }: DocumentScreenProps) {
   const headingRef = useFocusOnMount<HTMLHeadingElement>()
   const scrollRef = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(1)
@@ -263,6 +270,7 @@ export function DocumentScreen({ token, session }: { token: string; session: Sig
         label={`${session.nda.title}, ${completed ? "signed document" : "document"}`}
         zoom={zoom}
         scrollRef={scrollRef}
+        onWithheld={() => void refreshSession()}
         leading={summary}
         trailing={<SecuredNote className="pb-[max(1.5rem,env(safe-area-inset-bottom))]" />}
       />

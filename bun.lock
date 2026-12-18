@@ -90,6 +90,7 @@
         "@fontsource/caveat": "^5.3.1",
         "@fontsource/great-vibes": "^5.3.1",
         "@fontsource/homemade-apple": "^5.3.1",
+        "@fontsource/ibm-plex-sans": "^5.3.1",
         "@fontsource/sacramento": "^5.3.1",
         "@tailwindcss/vite": "^4.2.1",
         "libphonenumber-js": "^1.13.7",
@@ -560,6 +561,8 @@
     "@fontsource/homemade-apple": ["@fontsource/homemade-apple@5.3.1", "", {}, "sha512-NHXtdk0ZpBxMSf+SGlrj9lyVvW25LlWV2IcDKpBLMieG0WSejdzsLBlpjasM4jcRwvp8MPJXEgWUFaylNDYPdg=="],
 
     "@fontsource/ibm-plex-mono": ["@fontsource/ibm-plex-mono@5.2.7", "", {}, "sha512-MKAb8qV+CaiMQn2B0dIi1OV3565NYzp3WN5b4oT6LTkk+F0jR6j0ZN+5BKJiIhffDC3rtBULsYZE65+0018z9w=="],
+
+    "@fontsource/ibm-plex-sans": ["@fontsource/ibm-plex-sans@5.3.1", "", {}, "sha512-hoPG0UApEs3Ih291ylTaf0nRsX8XJOC6xixDJrjyycEUtsNaEG7u4d2YSljBtxfeMtyBJYITGZXq2ssa1J4nQA=="],
 
     "@fontsource/instrument-serif": ["@fontsource/instrument-serif@5.2.8", "", {}, "sha512-s+bkz+syj2rO00Rmq9g0P+PwuLig33DR1xDR8pTWmovH1pUjwnncrFk++q9mmOex8fUQ7oW80gPpPDaw7V1MMw=="],
 

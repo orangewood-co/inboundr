@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react"
 import SignaturePad, { type PointGroup } from "signature_pad"
 import { EraserIcon, Undo2Icon } from "lucide-react"
 
@@ -12,6 +12,8 @@ interface DrawPadProps {
   onChange: (strokes: DrawnStrokes | null) => void
   label: string
   placeholder: string
+  /** Replaces the usage note under the pad, for example when the drawing is too small. */
+  hint?: ReactNode
 }
 
 function copyGroups(groups: PointGroup[]): PointGroup[] {
@@ -31,7 +33,7 @@ function scaleStrokes(strokes: DrawnStrokes, width: number): PointGroup[] {
   }))
 }
 
-export function DrawPad({ aspect, initial, onChange, label, placeholder }: DrawPadProps) {
+export function DrawPad({ aspect, initial, onChange, label, placeholder, hint }: DrawPadProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const padRef = useRef<SignaturePad | null>(null)
@@ -122,9 +124,8 @@ export function DrawPad({ aspect, initial, onChange, label, placeholder }: DrawP
     <div className="grid gap-2">
       <div
         ref={containerRef}
-        className="relative mx-auto w-full overflow-hidden rounded-2xl border border-stone-200 bg-stone-50/70 shadow-[inset_0_1px_2px_rgb(28_25_23/0.04)]"
-        // Height follows width; the cap keeps the pad usable on a phone held sideways.
-        style={{ aspectRatio: String(aspect), maxWidth: `calc(42dvh * ${aspect})` }}
+        className="sign-pad relative mx-auto w-full overflow-hidden rounded-2xl border border-stone-200 bg-stone-50/70 shadow-[inset_0_1px_2px_rgb(28_25_23/0.04)]"
+        style={{ aspectRatio: String(aspect), "--sign-pad-aspect": String(aspect) } as CSSProperties}
       >
         <div aria-hidden className="pointer-events-none absolute inset-x-[8%] bottom-[24%] flex items-end gap-2">
           <span className="pb-0.5 text-lg leading-none font-light text-stone-300">×</span>
@@ -146,7 +147,9 @@ export function DrawPad({ aspect, initial, onChange, label, placeholder }: DrawP
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-stone-500">Use your finger, stylus or mouse.</p>
+        <p aria-live="polite" className="text-xs text-stone-500">
+          {hint ?? "Use your finger, stylus or mouse."}
+        </p>
         <div className="flex gap-1">
           <button
             type="button"

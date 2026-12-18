@@ -9,9 +9,36 @@ export interface PageSize {
   height: number
 }
 
+// The worker and the files pdf.js fetches while rendering are served from this
+// app's own origin by the pdfjsAssets plugin (vite.config.ts), in a folder
+// named after the pdf.js version bundled here, so the two always match.
+const PDFJS_ASSETS = new URL(`/pdfjs/${pdfjs.version}/`, window.location.origin).href
+
+// Parsing runs in a worker so scrolling stays smooth while a document opens.
+// Where a worker can't start, pdf.js imports the same file on the main thread.
+pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS_ASSETS}pdf.worker.min.js`
+
 const OPTIONS = {
   verbosity: pdfjs.VerbosityLevel.ERRORS,
   isEvalSupported: false,
+  // JPEG 2000 images (common in scans) are decoded with this wasm module.
+  wasmUrl: `${PDFJS_ASSETS}wasm/`,
+  // Predefined CMaps, which documents in CJK and other scripts rely on for text.
+  cMapUrl: `${PDFJS_ASSETS}cmaps/`,
+  cMapPacked: true,
+  // Stand-ins for the standard 14 fonts when a document doesn't embed them.
+  standardFontDataUrl: `${PDFJS_ASSETS}standard_fonts/`,
+  // Colour profile for CMYK images.
+  iccUrl: `${PDFJS_ASSETS}iccs/`,
+}
+
+// iOS leaves any canvas over 16,777,216 pixels blank, so a page drawn at full
+// device resolution while zoomed in on an iPad would never appear.
+const MAX_CANVAS_PIXELS = 16_000_000
+
+function canvasPixelRatio(width: number, height: number): number {
+  const device = window.devicePixelRatio || 1
+  return Math.min(device, Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, width * height)))
 }
 
 export interface PdfPagesProps {
@@ -20,27 +47,23 @@ export interface PdfPagesProps {
   pageWidth: number
   /** Scroll container used to decide which pages are close enough to render. */
   scrollRoot: HTMLElement | null
-  renderPageOverlay?: (pageIndex: number) => ReactNode
+  /** `pageSize` is the page in PDF points, as the server stamps it. */
+  renderPageOverlay?: (pageIndex: number, pageSize: PageSize) => ReactNode
   onLoaded?: (pageCount: number) => void
   loading: ReactNode
-  renderError: (retry: () => void) => ReactNode
+  /** Shown when the document can't be opened. */
+  error: ReactNode
 }
 
-export default function PdfPages(props: PdfPagesProps) {
-  const [attempt, setAttempt] = useState(0)
-  return <PdfDocument key={attempt} {...props} onRetry={() => setAttempt((value) => value + 1)} />
-}
-
-function PdfDocument({
+export default function PdfPages({
   bytes,
   pageWidth,
   scrollRoot,
   renderPageOverlay,
   onLoaded,
   loading,
-  renderError,
-  onRetry,
-}: PdfPagesProps & { onRetry: () => void }) {
+  error,
+}: PdfPagesProps) {
   // pdf.js transfers (detaches) the buffer it is handed, so it gets a copy and
   // the cached original stays usable for the next mount.
   const file = useMemo(() => ({ data: new Uint8Array(bytes.slice(0)) }), [bytes])
@@ -70,7 +93,7 @@ function PdfDocument({
     )
   }
 
-  if (failed) return <>{renderError(onRetry)}</>
+  if (failed) return <>{error}</>
 
   return (
     <Document
@@ -79,7 +102,7 @@ function PdfDocument({
       onLoadSuccess={handleLoad}
       onLoadError={() => setFailed(true)}
       loading={loading}
-      error={renderError(onRetry)}
+      error={error}
       className="contents"
     >
       {sizes
@@ -91,7 +114,7 @@ function PdfDocument({
               size={size}
               width={pageWidth}
               scrollRoot={scrollRoot}
-              overlay={renderPageOverlay?.(index)}
+              overlay={renderPageOverlay?.(index, size)}
             />
           ))
         : loading}
@@ -145,6 +168,7 @@ function PageSlot({ index, total, size, width, scrollRoot, overlay }: PageSlotPr
         <Page
           pageIndex={index}
           width={width}
+          devicePixelRatio={canvasPixelRatio(width, height)}
           renderAnnotationLayer={false}
           renderTextLayer
           loading={null}

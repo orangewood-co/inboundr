@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { ArrowRightIcon, CalendarClockIcon, FileSignatureIcon } from "lucide-react"
 
-import { acceptSigningConsent, getSigningSession, type SigningSession } from "@/lib/sign-api"
+import { acceptSigningConsent, type SigningSession } from "@/lib/sign-api"
 
 import { describeError, formatDeadline, isSigningSession } from "./format"
 import { ContactSender, OrgMark, PartyList, SecuredNote, SignButton, Spinner } from "./ui"
@@ -10,9 +10,11 @@ interface WelcomeStepProps {
   token: string
   session: SigningSession
   onSessionChange: (session: SigningSession) => void
+  /** Reads the session again and shows whatever changed. */
+  refreshSession: () => Promise<SigningSession | null>
 }
 
-export function WelcomeStep({ token, session, onSessionChange }: WelcomeStepProps) {
+export function WelcomeStep({ token, session, onSessionChange, refreshSession }: WelcomeStepProps) {
   const [agreed, setAgreed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -38,13 +40,9 @@ export function WelcomeStep({ token, session, onSessionChange }: WelcomeStepProp
       setError(describeError(err, "We couldn't record your agreement. Please try again."))
       setBusy(false)
       // The request is refused once the document is voided, expired or
-      // declined; show that state instead of a dead end.
-      getSigningSession(token).then(
-        (latest) => {
-          if (isSigningSession(latest) && latest.state !== "ready") onSessionChange(latest)
-        },
-        () => undefined
-      )
+      // declined, and an unanswered one may still have landed; either way the
+      // session shows where things stand instead of a dead end.
+      void refreshSession()
     }
   }
 

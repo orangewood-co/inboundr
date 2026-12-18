@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
-import { fetchSigningDocument } from "@/lib/sign-api"
+import { fetchSigningDocument, SigningApiError } from "@/lib/sign-api"
 
 import { describeError } from "./format"
 
@@ -10,19 +10,13 @@ let loadedModule: PdfPagesModule | null = null
 let pendingModule: Promise<PdfPagesModule> | null = null
 
 /**
- * Loads the PDF renderer on demand (it is most of this page's weight).
- *
- * pdfjs-dist is only a transitive dependency of react-pdf, and Bun's isolated
- * installs keep it out of reach of this package, so Vite cannot resolve
- * "pdfjs-dist/build/pdf.worker.min.mjs" for a separate worker file. react-pdf's
- * worker entry is resolvable and registers the parser on globalThis.pdfjsWorker,
- * which pdf.js then runs on the main thread. Nothing is loaded from a CDN.
+ * Loads the PDF renderer on demand (it is most of this page's weight). Its
+ * worker and data files come from this app's own origin; see pdf-pages.tsx.
  */
 export function loadPdfPages(): Promise<PdfPagesModule> {
   if (loadedModule) return Promise.resolve(loadedModule)
   if (!pendingModule) {
     const pending = (async () => {
-      await import("react-pdf/dist/pdf.worker.entry.js")
       const mod = await import("./pdf-pages")
       loadedModule = mod
       return mod
@@ -88,24 +82,44 @@ export function prefetchSigningDocument(token: string, version: string): Promise
   return pending
 }
 
-export type DocumentBytes =
-  | { status: "loading"; retry: () => void }
-  | { status: "error"; error: string; retry: () => void }
-  | { status: "ready"; bytes: ArrayBuffer; retry: () => void }
+interface DocumentControls {
+  /** Tries a failed download again. */
+  retry: () => void
+  /** Drops the bytes and downloads them again, for when they would not open. */
+  reload: () => void
+  /** Changes on every retry or reload, so viewers can start over. */
+  generation: number
+}
 
-export function useSigningDocument(token: string, version: string): DocumentBytes {
+export type DocumentBytes = DocumentControls &
+  ({ status: "loading" } | { status: "error"; error: string } | { status: "ready"; bytes: ArrayBuffer })
+
+/**
+ * `onWithheld` runs when the server refuses the document (403): it was voided
+ * or expired, or it is no longer this signer's turn, and the session says which.
+ */
+export function useSigningDocument(token: string, version: string, onWithheld?: () => void): DocumentBytes {
   const key = `${token}:${version}`
   const [attempt, setAttempt] = useState(0)
   const requestKey = `${key}#${attempt}`
   const [failure, setFailure] = useState<{ requestKey: string; error: string } | null>(null)
   const [, setLoadedKey] = useState<string | null>(null)
+  const onWithheldRef = useRef(onWithheld)
+
+  useEffect(() => {
+    onWithheldRef.current = onWithheld
+  })
 
   useEffect(() => {
     if (loadedDocuments.has(key)) return
     let alive = true
     prefetchSigningDocument(token, version).then(
       () => alive && setLoadedKey(requestKey),
-      (error: unknown) => alive && setFailure({ requestKey, error: describeError(error, "The document could not be loaded.") })
+      (error: unknown) => {
+        if (!alive) return
+        setFailure({ requestKey, error: describeError(error, "The document could not be loaded.") })
+        if (error instanceof SigningApiError && error.status === 403) onWithheldRef.current?.()
+      }
     )
     return () => {
       alive = false
@@ -113,8 +127,16 @@ export function useSigningDocument(token: string, version: string): DocumentByte
   }, [key, requestKey, token, version])
 
   const retry = useCallback(() => setAttempt((value) => value + 1), [])
+  // Bytes that would not open may not be the PDF at all (a proxy's error page,
+  // a cut-off download), so parsing them again can never succeed.
+  const reload = useCallback(() => {
+    loadedDocuments.delete(key)
+    setAttempt((value) => value + 1)
+  }, [key])
+  const controls = { retry, reload, generation: attempt }
+
   const bytes = loadedDocuments.get(key)
-  if (bytes) return { status: "ready", bytes, retry }
-  if (failure?.requestKey === requestKey) return { status: "error", error: failure.error, retry }
-  return { status: "loading", retry }
+  if (bytes) return { status: "ready", bytes, ...controls }
+  if (failure?.requestKey === requestKey) return { status: "error", error: failure.error, ...controls }
+  return { status: "loading", ...controls }
 }

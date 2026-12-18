@@ -2,7 +2,7 @@ import type { PointGroup } from "signature_pad"
 
 import type { SignatureImage, SigningField, SubmitSignaturePayload } from "@/lib/sign-api"
 
-import { isMarkField, isTextField, MAX_FIELD_LENGTH } from "./format"
+import { isMarkField, isTextField, MAX_FIELD_LENGTH, unprintableCharacters } from "./format"
 
 /** Pen strokes in CSS pixels of a pad that was `width` pixels wide. */
 export interface DrawnStrokes {
@@ -43,10 +43,15 @@ export function fieldValue(field: SigningField, draft: SigningDraft): string {
   return draft.values[field.id] ?? field.defaultValue
 }
 
+/** A text value the signed PDF can't print, even if it was prefilled. */
+export function isFieldUnprintable(field: SigningField, draft: SigningDraft): boolean {
+  return isTextField(field) && unprintableCharacters(fieldValue(field, draft)).length > 0
+}
+
 export function isFieldComplete(field: SigningField, draft: SigningDraft): boolean {
   if (field.type === "date") return true
   if (isMarkField(field)) return Boolean(draft[markKind(field)] && draft.applied[field.id])
-  return fieldValue(field, draft).trim().length > 0
+  return fieldValue(field, draft).trim().length > 0 && !isFieldUnprintable(field, draft)
 }
 
 export function draftHasWork(draft: SigningDraft): boolean {

@@ -3,8 +3,9 @@ import { ArrowDownIcon, CheckIcon, InfoIcon } from "lucide-react"
 
 import {
   declineSigning,
-  getSigningSession,
+  outcomeUnknown,
   signingDocumentDownloadUrl,
+  SigningApiError,
   submitSignature,
   type SigningField,
   type SigningSession,
@@ -17,6 +18,7 @@ import {
   buildSubmitPayload,
   fieldValue,
   isFieldComplete,
+  isFieldUnprintable,
   type MarkKind,
   markKind,
   type SigningDraft,
@@ -29,6 +31,7 @@ import {
   formatSigningDate,
   isMarkField,
   isSigningSession,
+  isTextField,
   needsAction,
   sortFields,
 } from "./format"
@@ -43,6 +46,8 @@ interface SigningWorkspaceProps {
   draft: SigningDraft
   setDraft: Dispatch<SetStateAction<SigningDraft>>
   onSessionChange: (session: SigningSession) => void
+  /** Reads the session again and shows whatever changed; null when it couldn't be read. */
+  refreshSession: () => Promise<SigningSession | null>
 }
 
 interface Toast {
@@ -63,13 +68,51 @@ function progressMessage(lead: string, remaining: number): string {
   return `${lead}. ${remaining} required field${remaining === 1 ? "" : "s"} left.`
 }
 
-export function SigningWorkspace({ token, session, draft, setDraft, onSessionChange }: SigningWorkspaceProps) {
+/**
+ * The text field a refusal from the server is about. Its messages quote the
+ * field's label or the value itself, as in: Fill in "Company" before finishing.
+ */
+function fieldNamedIn(message: string, fields: SigningField[], draft: SigningDraft): SigningField | null {
+  const quotes = (text: string) => text !== "" && (message.includes(`"${text}"`) || message.includes(`“${text}”`))
+  const textFields = fields.filter(isTextField)
+  const named = textFields.filter((field) => quotes(field.label) || quotes(fieldLabel(field)))
+  return (
+    named.find((field) => isFieldUnprintable(field, draft)) ??
+    named[0] ??
+    textFields.find((field) => quotes(fieldValue(field, draft).trim())) ??
+    null
+  )
+}
+
+/** Today's date as the server will stamp it, kept current past midnight and while the tab sleeps. */
+function useSigningDate(): string {
+  const [today, setToday] = useState(() => formatSigningDate(new Date()))
+  useEffect(() => {
+    let timer = 0
+    const update = () => {
+      const now = new Date()
+      setToday(formatSigningDate(now))
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      window.clearTimeout(timer)
+      timer = window.setTimeout(update, midnight.getTime() - now.getTime() + 1000)
+    }
+    update()
+    document.addEventListener("visibilitychange", update)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener("visibilitychange", update)
+    }
+  }, [])
+  return today
+}
+
+export function SigningWorkspace({ token, session, draft, setDraft, onSessionChange, refreshSession }: SigningWorkspaceProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const toastSeq = useRef(0)
   const busyRef = useRef(false)
   const [zoom, setZoom] = useState(1)
   const [docReady, setDocReady] = useState(false)
-  const [today] = useState(() => formatSigningDate(new Date()))
+  const today = useSigningDate()
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const [cursor, setCursor] = useState<string | null>(null)
   const [toast, setToast] = useState<Toast | null>(null)
@@ -78,7 +121,7 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
     kind: "signature",
     applyTo: null,
   })
-  const [editing, setEditing] = useState<SigningField | null>(null)
+  const [editing, setEditing] = useState<{ field: SigningField; error: string | null } | null>(null)
   const [finishOpen, setFinishOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -93,9 +136,14 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
     return byPage
   }, [fields])
   const actionFields = useMemo(() => fields.filter(needsAction), [fields])
-  const pending = actionFields.filter((field) => !isFieldComplete(field, draft))
+  // Everything that stands between the signer and Finish, in document order.
+  // An optional field joins when its value can't be printed: the server would
+  // refuse it, so it has to be changed or cleared first.
+  const pending = fields.filter(
+    (field) => (needsAction(field) && !isFieldComplete(field, draft)) || isFieldUnprintable(field, draft)
+  )
   const total = actionFields.length
-  const doneCount = total - pending.length
+  const doneCount = actionFields.filter((field) => isFieldComplete(field, draft)).length
   const allDone = pending.length === 0
   const hasSignatureFields = fields.some((field) => field.type === "signature")
   const hasInitialsFields = fields.some((field) => field.type === "initials")
@@ -178,7 +226,7 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
       openMarkDialog(kind, null)
       return
     }
-    setEditing(field)
+    setEditing({ field, error: null })
   }
 
   function adoptMark(mark: AdoptedMark) {
@@ -200,7 +248,7 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
   }
 
   function saveText(value: string) {
-    const field = editing
+    const field = editing?.field
     if (!field) return
     setDraft((current) => ({ ...current, values: { ...current.values, [field.id]: value } }))
     setEditing(null)
@@ -216,29 +264,40 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
 
   function handleFinish() {
     if (pending.length > 0) {
-      goToField(pending[0])
-      announce(
-        pending.length === 1
-          ? `To finish, complete ${describeField(pending[0])}.`
-          : `${pending.length} required fields are left. Start with ${describeField(pending[0])}.`,
-        "warning"
-      )
+      const first = pending[0]
+      goToField(first)
+      if (isFieldUnprintable(first, draft)) {
+        announce(
+          `"${fieldLabel(first)}" on page ${first.page + 1} has letters the signed document can't show. Change it to Latin letters${first.required ? "" : " or clear it"}.`,
+          "warning"
+        )
+      } else {
+        announce(
+          pending.length === 1
+            ? `To finish, complete ${describeField(first)}.`
+            : `${pending.length} required fields are left. Start with ${describeField(first)}.`,
+          "warning"
+        )
+      }
       return
     }
     setSubmitError(null)
     setFinishOpen(true)
   }
 
-  // After a failed request the document may have moved on (voided, expired,
-  // or the signature actually landed before the connection dropped).
-  const refreshIfChanged = useCallback(() => {
-    getSigningSession(token).then(
-      (next) => {
-        if (isSigningSession(next) && next.state !== "ready") onSessionChange(next)
-      },
-      () => undefined
-    )
-  }, [onSessionChange, token])
+  /**
+   * After a request fails, finds out where things stand before anything is
+   * enabled again. "moved" means the session has moved on (signed, declined,
+   * voided, expired, or the link no longer works) and the page already shows
+   * it; "unknown" means the session couldn't be read either.
+   */
+  async function settleFailure(error: unknown): Promise<"moved" | "unchanged" | "unknown"> {
+    // A 404 has already replaced this page with the invalid-link screen.
+    if (error instanceof SigningApiError && error.status === 404) return "moved"
+    const latest = await refreshSession()
+    if (!latest) return "unknown"
+    return latest.state !== "ready" ? "moved" : "unchanged"
+  }
 
   async function submit() {
     if (busyRef.current) return
@@ -247,11 +306,34 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
     setSubmitError(null)
     try {
       const next = await submitSignature(token, buildSubmitPayload(fields, draft))
-      if (!isSigningSession(next)) throw new Error("Your signature may not have been recorded. Please try again.")
+      // A reply without a session leaves the outcome unknown, like a dropped connection.
+      if (!isSigningSession(next)) throw new Error("We couldn't confirm your signature. Please try again.")
       onSessionChange(next)
     } catch (err) {
-      setSubmitError(describeError(err, "We couldn't submit your signature. Please try again."))
-      refreshIfChanged()
+      // Refused for a value the signed copy can't use: take the signer to it.
+      const field = err instanceof SigningApiError && err.status === 400 ? fieldNamedIn(err.message, fields, draft) : null
+      if (field) {
+        setFinishOpen(false)
+        const message = err instanceof Error ? err.message : null
+        // Once the Finish sheet has gone, so the field keeps focus for the text sheet to return to.
+        window.setTimeout(() => {
+          goToField(field)
+          setEditing({ field, error: message })
+        }, 260)
+        return
+      }
+      // The signature may have landed before the connection dropped or the
+      // server failed, and the document may have been voided meanwhile. Finish
+      // stays locked until the session says which.
+      const outcome = await settleFailure(err)
+      if (outcome === "moved") return
+      if (outcome === "unknown" && outcomeUnknown(err)) {
+        setSubmitError(
+          "We couldn't reach the server to confirm your signature. Check your connection and select Try again. If it already went through, you'll see that instead."
+        )
+      } else {
+        setSubmitError(describeError(err, "We couldn't submit your signature. Please try again."))
+      }
     } finally {
       busyRef.current = false
       setSubmitting(false)
@@ -268,8 +350,8 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
       if (!isSigningSession(next)) throw new Error("We couldn't confirm that you declined. Please try again.")
       onSessionChange(next)
     } catch (err) {
+      if ((await settleFailure(err)) === "moved") return
       setDeclineError(describeError(err, "We couldn't decline this document. Please try again."))
-      refreshIfChanged()
     } finally {
       busyRef.current = false
       setDeclining(false)
@@ -325,9 +407,10 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
         onLoaded={handleLoaded}
         leading={intro}
         trailing={<SecuredNote className="pb-6" />}
-        renderPageOverlay={(pageIndex) => (
+        renderPageOverlay={(pageIndex, pageSize) => (
           <PageFields
             fields={fieldsByPage.get(pageIndex) ?? []}
+            pageSize={pageSize}
             draft={draft}
             today={today}
             highlightId={highlightId}
@@ -418,8 +501,9 @@ export function SigningWorkspace({ token, session, draft, setDraft, onSessionCha
         onAdopt={adoptMark}
       />
       <TextFieldDialog
-        field={editing}
-        value={editing ? fieldValue(editing, draft) : ""}
+        field={editing?.field ?? null}
+        value={editing ? fieldValue(editing.field, draft) : ""}
+        error={editing?.error ?? null}
         onOpenChange={(open) => {
           if (!open) setEditing(null)
         }}

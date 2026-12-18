@@ -71,6 +71,23 @@ export function formatDeadline(iso: string, now: number): { label: string; urgen
   return { label, urgency: `${days} days left` }
 }
 
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u
+const PRINTABLE_SCRIPT = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}\p{Script=Inherited}]/u
+
+/**
+ * Letters and digits the signed PDF can't show. The server stamps text in IBM
+ * Plex Sans, which covers Latin (with Vietnamese), Greek and Cyrillic; other
+ * scripts would print as "?", so the server refuses them. It also refuses
+ * rarer symbols this doesn't look for; this catches the common case early.
+ */
+export function unprintableCharacters(value: string): string[] {
+  const found = new Set<string>()
+  for (const char of value.normalize("NFC")) {
+    if (LETTER_OR_DIGIT.test(char) && !PRINTABLE_SCRIPT.test(char)) found.add(char)
+  }
+  return [...found]
+}
+
 export function initialsFrom(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean)
   if (words.length === 0) return ""

@@ -1,9 +1,9 @@
-import { type RefObject, useRef, useState } from "react"
+import { type RefObject, useEffect, useRef, useState } from "react"
 
 import { Label } from "@/components/ui/label"
 import type { SigningField } from "@/lib/sign-api"
 
-import { fieldLabel, MAX_FIELD_LENGTH } from "./format"
+import { fieldLabel, MAX_FIELD_LENGTH, unprintableCharacters } from "./format"
 import { Sheet, SheetBody, SheetFooter } from "./sheet"
 import { inputClass } from "./styles"
 import { SignButton } from "./ui"
@@ -17,21 +17,26 @@ const AUTOCOMPLETE: Partial<Record<SigningField["type"], string>> = {
 interface TextFieldDialogProps {
   field: SigningField | null
   value: string
+  /** Why the server refused this value at Finish; shown until the signer changes it. */
+  error?: string | null
   onOpenChange: (open: boolean) => void
   onSave: (value: string) => void
 }
 
-export function TextFieldDialog({ field, value, onOpenChange, onSave }: TextFieldDialogProps) {
+export function TextFieldDialog({ field, value, error = null, onOpenChange, onSave }: TextFieldDialogProps) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const [unsaved, setUnsaved] = useState<string | null>(null)
   // Keeps the title in place while the sheet animates out after `field` is cleared.
   const [shown, setShown] = useState<SigningField | null>(field)
   if (field && field !== shown) setShown(field)
+  if (!field && unsaved) setUnsaved(null)
   const label = shown ? fieldLabel(shown) : ""
 
   return (
     <Sheet
       open={Boolean(field)}
       onOpenChange={onOpenChange}
+      unsaved={unsaved}
       size="sm"
       initialFocusRef={inputRef}
       title={label}
@@ -43,7 +48,9 @@ export function TextFieldDialog({ field, value, onOpenChange, onSave }: TextFiel
           field={shown}
           label={label}
           value={value}
+          serverError={error}
           inputRef={inputRef}
+          onUnsavedChange={setUnsaved}
           onCancel={() => onOpenChange(false)}
           onSave={onSave}
         />
@@ -56,21 +63,43 @@ interface TextFieldFormProps {
   field: SigningField
   label: string
   value: string
+  serverError: string | null
   inputRef: RefObject<HTMLInputElement | null>
+  onUnsavedChange: (question: string | null) => void
   onCancel: () => void
   onSave: (value: string) => void
 }
 
-function TextFieldForm({ field, label, value, inputRef, onCancel, onSave }: TextFieldFormProps) {
+function TextFieldForm({ field, label, value, serverError, inputRef, onUnsavedChange, onCancel, onSave }: TextFieldFormProps) {
   const [draft, setDraft] = useState(value)
   const inputId = `sign-field-${field.id}`
   const missing = field.required && draft.trim().length === 0
+  const unprintable = unprintableCharacters(draft)
+  const refusal = serverError && draft === value ? serverError : null
+
+  const changed = draft !== value
+  useEffect(() => onUnsavedChange(changed ? "Discard what you typed?" : null), [changed, onUnsavedChange])
+
+  let note: string
+  if (unprintable.length > 0) {
+    note = `The signed document can't show characters like “${unprintable[0]}”. Please type this in Latin letters (A to Z).`
+  } else if (refusal) {
+    note = refusal
+  } else {
+    note = missing ? "This field is required to finish." : "This text will appear on the document."
+  }
+  const invalid = unprintable.length > 0 || Boolean(refusal)
 
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
+        // The server would refuse it at Finish; better to say so here.
+        if (unprintable.length > 0) {
+          inputRef.current?.focus()
+          return
+        }
         onSave(draft)
       }}
     >
@@ -85,14 +114,15 @@ function TextFieldForm({ field, label, value, inputRef, onCancel, onSave }: Text
             autoComplete={AUTOCOMPLETE[field.type] ?? "off"}
             enterKeyHint="done"
             aria-required={field.required}
+            aria-invalid={invalid || undefined}
             aria-describedby={`${inputId}-hint`}
             onChange={(event) => setDraft(event.target.value)}
-            className={inputClass}
+            className={`${inputClass} ${invalid ? "border-red-500! focus-visible:border-red-600!" : ""}`}
           />
-          <p id={`${inputId}-hint`} className="flex justify-between gap-3 text-xs text-stone-500">
-            <span>{missing ? "This field is required to finish." : "This text will appear on the document."}</span>
+          <p id={`${inputId}-hint`} aria-live="polite" className="flex justify-between gap-3 text-xs">
+            <span className={invalid ? "text-sm leading-snug text-red-700" : "text-stone-500"}>{note}</span>
             {draft.length > MAX_FIELD_LENGTH - 100 ? (
-              <span className="tabular-nums">
+              <span className="text-stone-500 tabular-nums">
                 {draft.length}/{MAX_FIELD_LENGTH}
               </span>
             ) : null}

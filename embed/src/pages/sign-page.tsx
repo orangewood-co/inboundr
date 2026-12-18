@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useLayoutEffect, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useState } from "react"
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react"
 
-import { getSigningSession, SigningApiError, type SigningSession } from "@/lib/sign-api"
+import { getSigningSession, onSigningLinkInvalid, SigningApiError, type SigningSession } from "@/lib/sign-api"
 import { draftHasWork, EMPTY_DRAFT, type SigningDraft } from "@/components/sign/draft"
+import { ErrorBoundary } from "@/components/sign/error-boundary"
 import { describeError, isSigningSession } from "@/components/sign/format"
 import { loadPdfPages, prefetchSigningDocument } from "@/components/sign/pdf-loader"
 import { SigningWorkspace } from "@/components/sign/signing-workspace"
@@ -12,12 +13,35 @@ import { SecuredNote, SignButton, Spinner } from "@/components/sign/ui"
 import { WelcomeStep } from "@/components/sign/welcome-step"
 import "@/components/sign/sign.css"
 
-export default function SignPage({ token }: { token: string }) {
+/** `token` is null when the link in the address bar could not be read. */
+export default function SignPage({ token }: { token: string | null }) {
+  if (token === null) {
+    return (
+      <div className="h-full bg-stone-100 text-stone-900">
+        <LoadFailure message="" invalidLink onRetry={() => undefined} />
+      </div>
+    )
+  }
+  return <SigningSessionPage token={token} />
+}
+
+/** Whether a fresh copy of the session changes anything the signer sees. */
+function sessionChanged(current: SigningSession, next: SigningSession): boolean {
+  return (
+    current.state !== next.state ||
+    current.documentVersion !== next.documentVersion ||
+    current.canViewDocument !== next.canViewDocument ||
+    current.signer.consentAcceptedAt !== next.signer.consentAcceptedAt
+  )
+}
+
+function SigningSessionPage({ token }: { token: string }) {
   const [session, setSession] = useState<SigningSession | null>(null)
   const [loadError, setLoadError] = useState<{ message: string; invalidLink: boolean } | null>(null)
   const [attempt, setAttempt] = useState(0)
-  // The signer's work lives here, above every screen, so nothing is lost when
-  // the session is refreshed or a submit fails.
+  // The signer's work lives here, above every screen and inside no error
+  // boundary, so nothing is lost when the session is refreshed, a submit
+  // fails, or a screen below crashes and is mounted again.
   const [draft, setDraft] = useState<SigningDraft>(EMPTY_DRAFT)
 
   useEffect(() => {
@@ -41,6 +65,34 @@ export default function SignPage({ token }: { token: string }) {
       alive = false
     }
   }, [token, attempt])
+
+  // Any 404 means this link no longer exists, typically because the sender
+  // corrected the signer's email and a new link replaced it. Nothing on this
+  // page can work after that, so the invalid-link screen replaces it.
+  useEffect(
+    () =>
+      onSigningLinkInvalid(() => {
+        setSession(null)
+        setLoadError({ message: "", invalidLink: true })
+      }),
+    []
+  )
+
+  /**
+   * Reads the session again after something suggests it moved on (a refused
+   * or unanswered request, a withheld document). Resolves to the latest
+   * session, or null when it could not be read.
+   */
+  const refreshSession = useCallback(async (): Promise<SigningSession | null> => {
+    try {
+      const next = await getSigningSession(token)
+      if (!isSigningSession(next)) return null
+      setSession((current) => (current && !sessionChanged(current, next) ? current : next))
+      return next
+    } catch {
+      return null
+    }
+  }, [token])
 
   useEffect(() => {
     if (!session) {
@@ -93,17 +145,28 @@ export default function SignPage({ token }: { token: string }) {
     )
   } else if (session.state === "ready") {
     content = session.signer.consentAcceptedAt ? (
-      <SigningWorkspace token={token} session={session} draft={draft} setDraft={setDraft} onSessionChange={setSession} />
+      <SigningWorkspace
+        token={token}
+        session={session}
+        draft={draft}
+        setDraft={setDraft}
+        onSessionChange={setSession}
+        refreshSession={refreshSession}
+      />
     ) : (
-      <WelcomeStep token={token} session={session} onSessionChange={setSession} />
+      <WelcomeStep token={token} session={session} onSessionChange={setSession} refreshSession={refreshSession} />
     )
   } else if (session.state === "signed" || session.state === "completed") {
-    content = <DocumentScreen token={token} session={session} />
+    content = <DocumentScreen token={token} session={session} refreshSession={refreshSession} />
   } else {
     content = <StatusScreen session={session} />
   }
 
-  return <div className="h-full bg-stone-100 text-stone-900">{content}</div>
+  return (
+    <div className="h-full bg-stone-100 text-stone-900">
+      <ErrorBoundary fallback={(retry) => <PageCrash keepsWork={unsavedWork} onRetry={retry} />}>{content}</ErrorBoundary>
+    </div>
+  )
 }
 
 function LoadFailure({
@@ -116,8 +179,10 @@ function LoadFailure({
   onRetry: () => void
 }) {
   return (
-    <main className="flex h-full items-center justify-center overflow-y-auto px-4 py-8">
-      <div className="w-full max-w-md">
+    // Auto margins rather than flex centering: a card taller than a short
+    // screen can still be scrolled to its top.
+    <main className="flex h-full flex-col overflow-y-auto px-4 py-8">
+      <div className="m-auto w-full max-w-md">
         <div role="alert" className="rounded-[1.75rem] bg-white p-6 text-center shadow-xl shadow-stone-900/[0.06] ring-1 ring-stone-900/5 sm:p-8">
           <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-red-50 text-red-500">
             <CircleAlertIcon aria-hidden className="size-6" />
@@ -137,6 +202,37 @@ function LoadFailure({
               Try again
             </SignButton>
           )}
+        </div>
+        <SecuredNote className="mt-6" />
+      </div>
+    </main>
+  )
+}
+
+/** A screen below threw while rendering. The draft above it is untouched. */
+function PageCrash({ keepsWork, onRetry }: { keepsWork: boolean; onRetry: () => void }) {
+  return (
+    <main className="flex h-full flex-col overflow-y-auto px-4 py-8">
+      <div className="m-auto w-full max-w-md">
+        <div role="alert" className="rounded-[1.75rem] bg-white p-6 text-center shadow-xl shadow-stone-900/[0.06] ring-1 ring-stone-900/5 sm:p-8">
+          <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-red-50 text-red-500">
+            <CircleAlertIcon aria-hidden className="size-6" />
+          </span>
+          <h1 className="mt-5 font-display text-2xl font-semibold tracking-tight text-stone-900">Something went wrong</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-stone-600">
+            {keepsWork
+              ? "This page ran into a problem. What you've signed and filled in so far is still here, so try again first."
+              : "This page ran into a problem. Try again, or reload the page."}
+          </p>
+          <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
+            <SignButton onClick={onRetry}>
+              <RefreshCwIcon aria-hidden />
+              Try again
+            </SignButton>
+            <SignButton variant="secondary" onClick={() => window.location.reload()}>
+              Reload page
+            </SignButton>
+          </div>
         </div>
         <SecuredNote className="mt-6" />
       </div>

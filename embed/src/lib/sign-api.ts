@@ -121,7 +121,10 @@ function endpoint(token: string, suffix = ""): string {
   return `${API_ORIGIN}/api/v1/public/ndas/${encodeURIComponent(token)}${suffix}`
 }
 
-/** A response the API rejected. `status` tells a dead link (404) from a passing failure. */
+/**
+ * A response the API rejected. `status` tells a dead link (404) from a passing
+ * failure; 0 means no answer arrived in time.
+ */
 export class SigningApiError extends Error {
   readonly status: number
 
@@ -132,13 +135,53 @@ export class SigningApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
-  const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null
-  if (!response.ok) {
-    throw new SigningApiError(body?.error ?? "Something went wrong. Please try again.", response.status)
+/**
+ * True when a request may or may not have taken effect: it never got an
+ * answer, timed out, or hit a server error. A 4xx answer means it was refused.
+ */
+export function outcomeUnknown(error: unknown): boolean {
+  if (!(error instanceof SigningApiError)) return true
+  return error.status === 0 || error.status >= 500
+}
+
+const REQUEST_TIMEOUT_MS = 20_000
+// Signing stores the images and can assemble the completed PDF before answering.
+const SUBMIT_TIMEOUT_MS = 45_000
+const TIMEOUT_MESSAGE = "The server took too long to respond. Check your connection and try again."
+
+const invalidLinkListeners = new Set<() => void>()
+
+/**
+ * Calls `listener` whenever the API answers 404 for this link: it was replaced
+ * (for example after the sender corrected the signer's email) or never existed.
+ */
+export function onSigningLinkInvalid(listener: () => void): () => void {
+  invalidLinkListeners.add(listener)
+  return () => {
+    invalidLinkListeners.delete(listener)
   }
-  return body as T
+}
+
+function refused(message: string, status: number): SigningApiError {
+  if (status === 404) for (const listener of invalidLinkListeners) listener()
+  return new SigningApiError(message, status)
+}
+
+async function request<T>(url: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal })
+    const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null
+    if (controller.signal.aborted) throw new SigningApiError(TIMEOUT_MESSAGE, 0)
+    if (!response.ok) throw refused(body?.error ?? "Something went wrong. Please try again.", response.status)
+    return body as T
+  } catch (error) {
+    if (controller.signal.aborted && !(error instanceof SigningApiError)) throw new SigningApiError(TIMEOUT_MESSAGE, 0)
+    throw error
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 function post(payload: unknown): RequestInit {
@@ -163,7 +206,7 @@ export function submitSignature(
   token: string,
   payload: SubmitSignaturePayload
 ): Promise<SigningSession> {
-  return request<SigningSession>(endpoint(token, "/sign"), post(payload))
+  return request<SigningSession>(endpoint(token, "/sign"), post(payload), SUBMIT_TIMEOUT_MS)
 }
 
 export function declineSigning(token: string, reason: string): Promise<SigningSession> {
@@ -173,13 +216,14 @@ export function declineSigning(token: string, reason: string): Promise<SigningSe
 /**
  * PDF bytes of the document as it currently stands (earlier signers'
  * signatures are already stamped on; the certified copy once completed).
- * Only call when session.canViewDocument is true.
+ * Only call when session.canViewDocument is true. A 403 means the document
+ * is withheld now (voided, expired, or no longer this signer's turn).
  */
 export async function fetchSigningDocument(token: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   const response = await fetch(endpoint(token, "/document"), { signal })
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: string } | null
-    throw new Error(body?.error ?? "The document could not be loaded")
+    throw refused(body?.error ?? "The document could not be loaded.", response.status)
   }
   return response.arrayBuffer()
 }

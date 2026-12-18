@@ -12,8 +12,10 @@ import { DownloadIcon, FileTextIcon, MinusIcon, PlusIcon, RefreshCwIcon } from "
 
 import { signingDocumentDownloadUrl } from "@/lib/sign-api"
 
+import { ErrorBoundary } from "./error-boundary"
 import { stepZoom, ZOOM_LEVELS } from "./format"
 import { usePdfPages, useSigningDocument } from "./pdf-loader"
+import type { PageSize } from "./pdf-pages"
 import { buttonClass } from "./styles"
 import { Spinner } from "./ui"
 
@@ -27,8 +29,11 @@ interface DocumentPaneProps {
   label: string
   zoom: number
   scrollRef: RefObject<HTMLDivElement | null>
-  renderPageOverlay?: (pageIndex: number) => ReactNode
+  /** `pageSize` is the page in PDF points. */
+  renderPageOverlay?: (pageIndex: number, pageSize: PageSize) => ReactNode
   onLoaded?: (pageCount: number) => void
+  /** Called when the server withholds the document, so the session can say why. */
+  onWithheld?: () => void
   /** Content above the pages, inside the same scroll container. */
   leading?: ReactNode
   trailing?: ReactNode
@@ -42,10 +47,11 @@ export function DocumentPane({
   scrollRef,
   renderPageOverlay,
   onLoaded,
+  onWithheld,
   leading,
   trailing,
 }: DocumentPaneProps) {
-  const documentBytes = useSigningDocument(token, version)
+  const documentBytes = useSigningDocument(token, version, onWithheld)
   const pdf = usePdfPages()
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   const [available, setAvailable] = useState(0)
@@ -114,21 +120,28 @@ export function DocumentPane({
   } else if (documentBytes.status === "loading" || !pdf.mod || !pageWidth) {
     body = skeleton
   } else {
-    body = createElement(pdf.mod.default, {
-      bytes: documentBytes.bytes,
-      pageWidth,
-      scrollRoot: root,
-      renderPageOverlay,
-      onLoaded,
-      loading: skeleton,
-      renderError: (retry: () => void) => (
-        <DocumentError
-          message="This document couldn't be displayed in your browser. You can still download it."
-          downloadUrl={downloadUrl}
-          onRetry={retry}
-        />
-      ),
-    })
+    const failure = (
+      <DocumentError
+        message="This document couldn't be displayed in your browser. You can still download it."
+        downloadUrl={downloadUrl}
+        onRetry={documentBytes.reload}
+      />
+    )
+    // The renderer can also throw while drawing; that must never take the
+    // signer's work or the rest of the page down with it.
+    body = (
+      <ErrorBoundary key={documentBytes.generation} fallback={() => failure}>
+        {createElement(pdf.mod.default, {
+          bytes: documentBytes.bytes,
+          pageWidth,
+          scrollRoot: root,
+          renderPageOverlay,
+          onLoaded,
+          loading: skeleton,
+          error: failure,
+        })}
+      </ErrorBoundary>
+    )
   }
 
   return (

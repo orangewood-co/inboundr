@@ -130,7 +130,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 /**
  * A glyph missing from the face makes the browser borrow it from the fallback
- * font; measuring against two different fallbacks reveals that.
+ * font; measuring against two different fallbacks reveals that. Only reliable
+ * for scripts whose monospace and serif fallbacks differ, so it backs up
+ * unwritableCharacters rather than replacing it.
  */
 function faceCoversText(family: string, text: string): boolean {
   const context = createCanvas(1, 1).getContext("2d")
@@ -142,10 +144,55 @@ function faceCoversText(family: string, text: string): boolean {
   return Math.abs(withMonospace - withSerif) < 0.5
 }
 
+type CodeRange = [number, number]
+const declaredRanges = new Map<string, CodeRange[]>()
+
+/**
+ * The code points the @font-face rules for `family` say it has. Each face is
+ * split into per-script subsets, and a character outside all of them has no
+ * glyph at all. Null when the rules aren't in the document yet.
+ */
+function familyRanges(family: string): CodeRange[] | null {
+  const cached = declaredRanges.get(family)
+  if (cached) return cached
+  const ranges: CodeRange[] = []
+  document.fonts.forEach((face) => {
+    if (face.family.replace(/^["']|["']$/g, "") !== family) return
+    for (const [, start, end] of face.unicodeRange.matchAll(/U\+([0-9a-f?]+)(?:-([0-9a-f]+))?/gi)) {
+      ranges.push([parseInt(start.replace(/\?/g, "0"), 16), parseInt((end ?? start).replace(/\?/g, "f"), 16)])
+    }
+  })
+  if (ranges.length === 0) return null
+  declaredRanges.set(family, ranges)
+  return ranges
+}
+
+/**
+ * Characters in `text` that `font` cannot write, so the browser would draw them
+ * in some other font. Empty when the style can write all of it.
+ */
+export function unwritableCharacters(text: string, font: SignatureFont): string[] {
+  const ranges = familyRanges(font.family)
+  if (!ranges) return []
+  const missing = new Set<string>()
+  for (const char of text.normalize("NFC")) {
+    if (/[\s\p{Cf}]/u.test(char)) continue
+    const code = char.codePointAt(0) ?? 0
+    if (!ranges.some(([start, end]) => code >= start && code <= end)) missing.add(char)
+  }
+  return [...missing]
+}
+
+const UNWRITABLE_MESSAGE = "This style can't write some of these letters. Pick another style or draw instead."
+
+/** Callers pass `text` NFC-normalized, the same string the style previews show. */
 export async function renderTypedMark(text: string, font: SignatureFont): Promise<string> {
   let fontSize = 160
   const spec = (size: number) => `${size}px "${font.family}"`
 
+  // Checked before loading: when no character falls in the face's ranges the
+  // browser loads nothing, which would otherwise look like a network failure.
+  if (unwritableCharacters(text, font).length > 0) throw new Error(UNWRITABLE_MESSAGE)
   // Never draw before the face is ready, or the canvas captures a fallback font.
   try {
     const faces = await withTimeout(document.fonts.load(spec(fontSize), text), 10_000)
@@ -153,9 +200,7 @@ export async function renderTypedMark(text: string, font: SignatureFont): Promis
   } catch {
     throw new Error("This style couldn't load. Check your connection, pick another style, or draw instead.")
   }
-  if (!faceCoversText(font.family, text)) {
-    throw new Error("This style can't write some of these characters. Pick another style or draw instead.")
-  }
+  if (!faceCoversText(font.family, text)) throw new Error(UNWRITABLE_MESSAGE)
 
   const probe = createCanvas(1, 1).getContext("2d")
   if (!probe) throw new Error("Your browser couldn't create the signature image.")
