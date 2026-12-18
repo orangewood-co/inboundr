@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import zlib from "node:zlib";
 import fontkit from "@pdf-lib/fontkit";
 import {
   EncryptedPDFError,
@@ -128,6 +129,11 @@ function fontLoader(pdf: PDFDocument): (key: FontKey) => Promise<Face> {
   };
 }
 
+/** User text as the stamper sees it: composed, with any run of whitespace or control characters as one space. */
+function textChars(value: string): string[] {
+  return Array.from(value.normalize("NFC").replace(/[\s\p{Cc}]+/gu, " "));
+}
+
 /**
  * Reduces arbitrary user text to one line the font can draw. Characters the
  * font lacks would render as empty boxes, so letters and digits from scripts
@@ -137,11 +143,45 @@ function fontLoader(pdf: PDFDocument): (key: FontKey) => Promise<Face> {
 function drawable(value: string | null | undefined, face: Face): string {
   if (!value) return "";
   let out = "";
-  for (const char of value.normalize("NFC").replace(/[\s\p{Cc}]+/gu, " ")) {
+  for (const char of textChars(value)) {
     if (face.glyphs.has(char.codePointAt(0) ?? 0)) out += char;
     else if (/[\p{L}\p{N}]/u.test(char)) out += "?";
   }
   return out.replace(/ {2,}/g, " ").trim();
+}
+
+// Invisible formatting characters and variation selectors: dropping them
+// changes nothing a reader can see.
+const INVISIBLE = /^[\p{Cf}\u{FE00}-\u{FE0F}]$/u;
+const TEXT_FONTS: FontKey[] = ["sans", "sansMedium", "sansSemiBold"];
+let textGlyphs: Promise<Set<number>> | null = null;
+
+/** Code points every weight of the stamper's text face can draw. */
+function printableGlyphs(): Promise<Set<number>> {
+  if (!textGlyphs) {
+    textGlyphs = Promise.all(
+      TEXT_FONTS.map(async (key) => new Set(fontkit.create(await fontBytes(key)).characterSet))
+    ).then(([first, ...rest]) => new Set([...(first ?? [])].filter((cp) => rest.every((set) => set.has(cp)))));
+    textGlyphs.catch(() => {
+      textGlyphs = null;
+    });
+  }
+  return textGlyphs;
+}
+
+/**
+ * Whether the stamper and certificate can print this text exactly as typed.
+ * IBM Plex Sans covers Latin (with Vietnamese), Greek and Cyrillic and the
+ * usual punctuation and currency signs (curly quotes, dashes, the rupee and
+ * euro signs); Indic, CJK, Arabic and Hebrew scripts and emoji would come out
+ * as "?" or vanish, so callers reject such text instead of stamping it.
+ */
+export async function isPrintableInSignedPdf(value: string | null | undefined): Promise<boolean> {
+  if (!value) return true;
+  const glyphs = await printableGlyphs();
+  return textChars(value).every(
+    (char) => char === " " || INVISIBLE.test(char) || glyphs.has(char.codePointAt(0) ?? 0)
+  );
 }
 
 const ELLIPSIS = "\u2026";
@@ -353,17 +393,192 @@ const STAMP_MIN_SIZE = 6;
 const STAMP_MAX_SIZE = 12;
 const MARKER_SIZE = 6.5;
 
+/* ------------------------------------------------------------------ */
+/* Signature images                                                     */
+/* ------------------------------------------------------------------ */
+
+/** The signing page exports at most 1200x400, so these leave ample headroom. */
+export const MAX_SIGNATURE_SIDE = 2048;
+export const MAX_SIGNATURE_PIXELS = 1_000_000;
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// Animation chunks give each frame its own size, which the decoder trusts.
+const APNG_CHUNKS = new Set(["acTL", "fcTL", "fdAT"]);
+const PNG_CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+const PNG_BIT_DEPTHS: Record<number, number[]> = {
+  0: [1, 2, 4, 8, 16],
+  2: [8, 16],
+  3: [1, 2, 4, 8],
+  4: [8, 16],
+  6: [8, 16],
+};
+// Adam7 passes as [x0, y0, dx, dy]; a plain image is one pass over every pixel.
+const ADAM7_PASSES = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+const SINGLE_PASS = [[0, 0, 1, 1]] as const;
+
+export class SignatureImageError extends Error {
+  constructor(
+    readonly problem: "invalid" | "too_large",
+    message: string
+  ) {
+    super(message);
+    this.name = "SignatureImageError";
+  }
+}
+
+/**
+ * Checks a PNG without decoding it. pdf-lib's decoder sizes its buffers from
+ * the last IHDR it meets (or an animation frame's header) and ignores CRCs, so
+ * a 100-byte file can make it allocate and filter gigabytes. Here every chunk
+ * is bounds- and CRC-checked, the one IHDR must come first, animation chunks
+ * are refused, and the pixel stream is inflated, capped at the size the header
+ * implies, to prove it holds exactly the scanlines the header declares.
+ */
+export function inspectSignaturePng(bytes: Uint8Array): { width: number; height: number } {
+  const invalid = (detail: string) => new SignatureImageError("invalid", `Invalid PNG: ${detail}`);
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (data.length < PNG_SIGNATURE.length || !data.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    throw invalid("not a PNG file");
+  }
+
+  let header: { width: number; height: number; depth: number; colorType: number; interlaced: boolean } | null = null;
+  let hasPalette = false;
+  let ended = false;
+  const idat: Buffer[] = [];
+  let idatDone = false;
+  let offset = PNG_SIGNATURE.length;
+
+  while (!ended) {
+    if (offset + 12 > data.length) throw invalid("missing IEND");
+    const length = data.readUInt32BE(offset);
+    const end = offset + 12 + length;
+    if (length > 0x7fffffff || end > data.length) throw invalid("chunk runs past the end of the file");
+    const type = data.toString("latin1", offset + 4, offset + 8);
+    if (!/^[A-Za-z]{4}$/.test(type)) throw invalid("malformed chunk");
+    if (zlib.crc32(data.subarray(offset + 4, end - 4)) !== data.readUInt32BE(end - 4)) {
+      throw invalid(`${type} chunk is corrupt`);
+    }
+    const body = data.subarray(offset + 8, end - 4);
+    if (!header && type !== "IHDR") throw invalid("IHDR must come first");
+    if (APNG_CHUNKS.has(type)) throw invalid("animated PNGs are not supported");
+    if (idat.length > 0 && type !== "IDAT") idatDone = true;
+
+    switch (type) {
+      case "IHDR": {
+        if (header) throw invalid("more than one IHDR");
+        if (length !== 13) throw invalid("IHDR has the wrong length");
+        const width = body.readUInt32BE(0);
+        const height = body.readUInt32BE(4);
+        const depth = body.readUInt8(8);
+        const colorType = body.readUInt8(9);
+        const interlace = body.readUInt8(12);
+        // Byte 10 is the compression method and byte 11 the filter method; PNG defines only 0 for both.
+        if (!PNG_BIT_DEPTHS[colorType]?.includes(depth) || body[10] !== 0 || body[11] !== 0 || interlace > 1) {
+          throw invalid("unsupported image format");
+        }
+        if (!width || !height) throw invalid("image has no pixels");
+        if (width > MAX_SIGNATURE_SIDE || height > MAX_SIGNATURE_SIDE || width * height > MAX_SIGNATURE_PIXELS) {
+          throw new SignatureImageError("too_large", `PNG is ${width}x${height}, larger than allowed`);
+        }
+        header = { width, height, depth, colorType, interlaced: interlace === 1 };
+        break;
+      }
+      case "PLTE":
+        if (idat.length > 0 || length === 0 || length % 3 !== 0 || length > 768) throw invalid("bad palette");
+        hasPalette = true;
+        break;
+      case "IDAT":
+        if (idatDone) throw invalid("IDAT chunks are not consecutive");
+        idat.push(body);
+        break;
+      case "IEND":
+        if (length !== 0) throw invalid("IEND has data");
+        ended = true;
+        break;
+    }
+    offset = end;
+  }
+  if (offset !== data.length) throw invalid("data after IEND");
+  if (!header || idat.length === 0) throw invalid("no image data");
+  if (header.colorType === 3 && !hasPalette) throw invalid("palette image without a palette");
+
+  // Each scanline is one filter byte plus the packed pixels of that pass's row.
+  const bitsPerPixel = header.depth * (PNG_CHANNELS[header.colorType] ?? 0);
+  const rows: Array<{ length: number; count: number }> = [];
+  for (const [x0, y0, dx, dy] of header.interlaced ? ADAM7_PASSES : SINGLE_PASS) {
+    const passWidth = Math.ceil((header.width - x0) / dx);
+    const passHeight = Math.ceil((header.height - y0) / dy);
+    if (passWidth > 0 && passHeight > 0) {
+      rows.push({ length: 1 + Math.ceil((passWidth * bitsPerPixel) / 8), count: passHeight });
+    }
+  }
+  const expected = rows.reduce((sum, row) => sum + row.length * row.count, 0);
+
+  let pixels: Buffer;
+  try {
+    pixels = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: expected });
+  } catch {
+    throw invalid("pixel data is corrupt or larger than the header says");
+  }
+  if (pixels.length !== expected) throw invalid("pixel data does not match the header");
+  let at = 0;
+  for (const row of rows) {
+    for (let i = 0; i < row.count; i++, at += row.length) {
+      if (pixels[at]! > 4) throw invalid("unknown scanline filter");
+    }
+  }
+  return { width: header.width, height: header.height };
+}
+
+/** Inspects a signature PNG, then decodes it once the way stamping will, to prove it can be stamped. */
+export async function verifySignatureImage(bytes: Uint8Array): Promise<{ width: number; height: number }> {
+  const declared = inspectSignaturePng(bytes);
+  let decoded: PDFImage;
+  try {
+    decoded = await (await PDFDocument.create()).embedPng(bytes);
+  } catch {
+    throw new SignatureImageError("invalid", "Invalid PNG: it could not be decoded");
+  }
+  if (decoded.width !== declared.width || decoded.height !== declared.height) {
+    throw new SignatureImageError("invalid", "Invalid PNG: decoded size does not match its header");
+  }
+  return declared;
+}
+
 function isJpeg(bytes: Buffer): boolean {
   return bytes.length > 2 && bytes[0] === 0xff && bytes[1] === 0xd8;
 }
 
-function imageEmbedder(pdf: PDFDocument, reference: string): (bytes: Buffer | null) => Promise<PDFImage | null> {
+/**
+ * Embeds each distinct image once. A PNG is inspected before pdf-lib decodes
+ * it, so nothing stored before submission checks existed can blow up a build.
+ * A preview skips an image it cannot use; the certified copy refuses to be
+ * built without it rather than certify a document missing a signature.
+ */
+function imageEmbedder(
+  pdf: PDFDocument,
+  reference: string,
+  final: boolean
+): (bytes: Buffer | null) => Promise<PDFImage | null> {
   const cache = new Map<Buffer, Promise<PDFImage | null>>();
   return (bytes) => {
     if (!bytes || bytes.length === 0) return Promise.resolve(null);
     let image = cache.get(bytes);
     if (!image) {
-      image = (isJpeg(bytes) ? pdf.embedJpg(bytes) : pdf.embedPng(bytes)).catch((err: unknown) => {
+      image = (async () => {
+        if (isJpeg(bytes)) return pdf.embedJpg(bytes);
+        inspectSignaturePng(bytes);
+        return pdf.embedPng(bytes);
+      })().catch((err: unknown) => {
+        if (final) throw new NdaPdfError(`A signature image on ${reference} cannot be used: ${String(err)}`);
         console.warn(`Skipping unreadable signature image on ${reference}:`, err);
         return null;
       });
@@ -873,7 +1088,7 @@ export async function buildSignedNdaPdf(input: BuildSignedNdaPdfInput): Promise<
   const { pdf, pages } = await openPdf(input.original);
   const final = input.mode === "final";
   const face = fontLoader(pdf);
-  const embedImage = imageEmbedder(pdf, input.reference);
+  const embedImage = imageEmbedder(pdf, input.reference, final);
   const signers = new Map<string, SignedPdfSigner>(input.signers.map((signer) => [signer.id, signer]));
   const frames = pages.map(displayFrame);
 

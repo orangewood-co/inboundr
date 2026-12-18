@@ -23,6 +23,7 @@ import {
   NDA_STATUSES,
   type INda,
   type INdaField,
+  type INdaFile,
   type INdaParty,
   type INdaSigner,
   type INdaTemplateData,
@@ -33,13 +34,13 @@ import {
 import { generateNdaDocumentPdf } from "./nda-document-pdf.service";
 import type { GeneratedNdaField, NdaPartyKey } from "./nda-pdf.types";
 import { NdaPdfError } from "./nda-pdf.types";
-import { inspectPdf } from "./nda-signed-pdf.service";
+import { inspectPdf, isPrintableInSignedPdf } from "./nda-signed-pdf.service";
 import { getBuiltinNdaTemplate } from "./nda-templates";
 import {
-  copyObject,
   createUploadKey,
   deleteObject,
   getObjectBuffer,
+  getObjectMetadata,
   keyBelongsToPrefix,
   putObjectBuffer,
 } from "./storage.service";
@@ -167,6 +168,11 @@ export function signingUrlForSigner(signer: Pick<INdaSigner, "tokenEncrypted">):
 /* Audit trail                                                          */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Appends an audit event. Events describe changes that are already committed,
+ * so a failed write is logged and reported as `false`, never thrown: it must
+ * not turn a stored signature (or any finished action) into an error.
+ */
 export async function recordNdaEvent(input: {
   nda: Pick<INda, "_id" | "organizationId">;
   type: NdaEventType;
@@ -177,19 +183,60 @@ export async function recordNdaEvent(input: {
   actorEmail?: string | null;
   context?: NdaRequestContext | null;
   metadata?: Record<string, unknown>;
+}): Promise<boolean> {
+  try {
+    await NdaEvent.create({
+      ndaId: input.nda._id,
+      organizationId: input.nda.organizationId,
+      type: input.type,
+      actorType: input.actorType,
+      actorUserId: input.actorUserId ?? null,
+      signerId: input.signerId ?? null,
+      actorName: input.actorName ?? "",
+      actorEmail: input.actorEmail ?? "",
+      ip: input.context?.ip ?? null,
+      userAgent: input.context?.userAgent ?? null,
+      metadata: input.metadata ?? {},
+    });
+    return true;
+  } catch (err) {
+    console.error(`Failed to record NDA ${input.type} event for ${String(input.nda._id)}:`, err);
+    return false;
+  }
+}
+
+const DOWNLOAD_EVENT_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * Records a download unless the same party fetched the same copy within the
+ * last few minutes, so repeated clicks cannot grow the audit trail (and the
+ * certificate built from it) without bound.
+ */
+export async function recordNdaDownload(input: {
+  nda: Pick<INda, "_id" | "organizationId">;
+  variant: string;
+  actor: { userId: string; name: string; email: string } | { signerId: string; name: string; email: string };
+  context: NdaRequestContext;
 }): Promise<void> {
-  await NdaEvent.create({
+  const { actor } = input;
+  const party = "userId" in actor ? { actorUserId: actor.userId } : { signerId: actor.signerId };
+  const recent = await NdaEvent.exists({
     ndaId: input.nda._id,
-    organizationId: input.nda.organizationId,
-    type: input.type,
-    actorType: input.actorType,
-    actorUserId: input.actorUserId ?? null,
-    signerId: input.signerId ?? null,
-    actorName: input.actorName ?? "",
-    actorEmail: input.actorEmail ?? "",
-    ip: input.context?.ip ?? null,
-    userAgent: input.context?.userAgent ?? null,
-    metadata: input.metadata ?? {},
+    type: "downloaded",
+    ...party,
+    "metadata.variant": input.variant,
+    createdAt: { $gte: new Date(Date.now() - DOWNLOAD_EVENT_WINDOW_MS) },
+  }).catch(() => null);
+  if (recent) return;
+  await recordNdaEvent({
+    nda: input.nda,
+    type: "downloaded",
+    actorType: "userId" in actor ? "user" : "signer",
+    ...party,
+    actorName: actor.name,
+    actorEmail: actor.email,
+    context: input.context,
+    metadata: { variant: input.variant },
   });
 }
 
@@ -465,7 +512,8 @@ export interface ResolvedNdaTemplate {
 
 export async function resolveNdaTemplate(
   organizationId: Types.ObjectId,
-  templateId: unknown
+  templateId: unknown,
+  options: { includeArchived?: boolean } = {}
 ): Promise<ResolvedNdaTemplate> {
   const id = text(templateId, 64);
   const builtin = getBuiltinNdaTemplate(id);
@@ -474,7 +522,11 @@ export async function resolveNdaTemplate(
   }
   if (!mongoose.Types.ObjectId.isValid(id)) throw new NdaError("Template not found", 404);
 
-  const template = await NdaTemplate.findOne({ _id: id, organizationId, archivedAt: null }).lean();
+  const template = await NdaTemplate.findOne({
+    _id: id,
+    organizationId,
+    ...(options.includeArchived ? {} : { archivedAt: null }),
+  }).lean();
   if (!template) throw new NdaError("Template not found", 404);
   return {
     id: String(template._id),
@@ -512,6 +564,9 @@ function partySignerRole(kind: NdaTemplateKind, data: INdaTemplateData, party: N
   return data.disclosingParty === party ? "Disclosing Party" : "Receiving Party";
 }
 
+/** Template parties in signer order: partyA is always the first signer. */
+const TEMPLATE_PARTIES: NdaPartyKey[] = ["partyA", "partyB"];
+
 /**
  * Builds signers and auto-placed fields from a generated document. Existing
  * signer ids are reused so a regenerated draft keeps stable identities.
@@ -522,10 +577,9 @@ function signersAndFieldsFromTemplate(input: {
   generated: GeneratedNdaField[];
   previousSigners?: INdaSigner[];
 }): { signers: INdaSigner[]; fields: INdaField[] } {
-  const parties: NdaPartyKey[] = ["partyA", "partyB"];
   const signerIdByParty = new Map<NdaPartyKey, string>();
 
-  const signers = parties.map((party, index) => {
+  const signers = TEMPLATE_PARTIES.map((party, index) => {
     const details = input.data[party];
     const signer = freshSigner({
       id: input.previousSigners?.[index]?.id,
@@ -592,6 +646,44 @@ function pdfFileName(title: string): string {
   return `${base}.pdf`;
 }
 
+/**
+ * Stores bytes the server has already checked under a key only this NDA uses.
+ * Nothing a client can write to (an upload URL, another NDA's file) is ever
+ * referenced as an original.
+ */
+async function storeOriginal(
+  organizationId: Types.ObjectId,
+  buffer: Buffer,
+  fields: { originalName: string; pageCount: number }
+): Promise<INdaFile> {
+  const key = ndaStorageKey(organizationId, "documents", fields.originalName);
+  await putObjectBuffer({ key, body: buffer, contentType: "application/pdf" });
+  return { key, originalName: fields.originalName, size: buffer.length, sha256: sha256(buffer), pageCount: fields.pageCount };
+}
+
+/** Deletes a stored original unless another NDA still points at it (drafts made before originals were per-NDA). */
+async function releaseOriginal(organizationId: Types.ObjectId, key: string, ownerId: Types.ObjectId): Promise<void> {
+  const shared = await Nda.exists({ organizationId, "document.key": key, _id: { $ne: ownerId } });
+  if (!shared) await deleteObject(key);
+}
+
+/**
+ * Loads the original PDF and checks it against the fingerprint taken when the
+ * draft was created. The certificate prints that fingerprint, so a stored file
+ * that no longer matches is never stamped or served.
+ */
+export async function loadNdaOriginal(nda: Pick<INda, "reference" | "document">): Promise<Buffer> {
+  const buffer = await getObjectBuffer(nda.document.key);
+  const actual = sha256(buffer);
+  if (actual !== nda.document.sha256) {
+    console.error(
+      `Original of ${nda.reference} failed its integrity check: stored ${nda.document.sha256}, found ${actual} at ${nda.document.key}`
+    );
+    throw new NdaError("This document failed its integrity check and cannot be opened. Please contact support.", 500);
+  }
+  return buffer;
+}
+
 async function inspectUploadedPdf(buffer: Buffer): Promise<{ pageCount: number }> {
   if (buffer.length > NDA_MAX_PDF_BYTES) {
     throw new NdaError(`PDF must be ${NDA_MAX_PDF_BYTES / 1024 / 1024}MB or smaller`);
@@ -638,7 +730,8 @@ export async function createNdaDraft(input: {
   const customerId = await resolveCustomerId(organization._id, body.customerId);
   const message = text(body.message, 2000);
 
-  let draft: Partial<INda>;
+  let draft: Partial<INda> & { document: INdaFile };
+  let uploadKey: string | null = null;
 
   if (source === "template") {
     const template = await resolveNdaTemplate(organization._id, body.templateId);
@@ -651,8 +744,6 @@ export async function createNdaDraft(input: {
       reference,
     });
     const title = text(body.title, 200) || defaultTemplateTitle(template, data);
-    const key = ndaStorageKey(organization._id, "documents", pdfFileName(title));
-    await putObjectBuffer({ key, body: generated.buffer, contentType: "application/pdf" });
 
     draft = {
       reference,
@@ -662,25 +753,37 @@ export async function createNdaDraft(input: {
       templateId: template.id,
       templateData: data,
       counterpartyName: text(body.counterpartyName, 200) || data.partyB.name,
-      document: {
-        key,
+      document: await storeOriginal(organization._id, generated.buffer, {
         originalName: pdfFileName(title),
-        size: generated.buffer.length,
-        sha256: sha256(generated.buffer),
         pageCount: generated.pageCount,
-      },
+      }),
       ...signersAndFieldsFromTemplate({ kind: template.kind, data, generated: generated.fields }),
     };
   } else {
     const file = (body.file ?? {}) as Record<string, unknown>;
-    const key = text(file.key, 600);
-    if (!key || !keyBelongsToPrefix(key, [NDA_STORAGE_SCOPE, String(organization._id), "uploads"])) {
+    uploadKey = text(file.key, 600);
+    if (!uploadKey || !keyBelongsToPrefix(uploadKey, [NDA_STORAGE_SCOPE, String(organization._id), "uploads"])) {
       throw new NdaError("Upload the PDF before creating the NDA");
+    }
+
+    // Checked before reading the file: the client chose what went into the upload.
+    let stored: { contentType: string; size: number };
+    try {
+      stored = await getObjectMetadata(uploadKey);
+    } catch {
+      throw new NdaError("The uploaded PDF could not be found. Please upload it again.");
+    }
+    if (stored.size > NDA_MAX_PDF_BYTES) {
+      throw new NdaError(`PDF must be ${NDA_MAX_PDF_BYTES / 1024 / 1024}MB or smaller`);
+    }
+    if (stored.size === 0) throw new NdaError("The uploaded PDF is empty. Please upload it again.");
+    if (stored.contentType !== "application/pdf") {
+      throw new NdaError("Only PDF documents can be sent for signature");
     }
 
     let buffer: Buffer;
     try {
-      buffer = await getObjectBuffer(key);
+      buffer = await getObjectBuffer(uploadKey);
     } catch {
       throw new NdaError("The uploaded PDF could not be found. Please upload it again.");
     }
@@ -698,57 +801,116 @@ export async function createNdaDraft(input: {
       templateId: null,
       templateData: null,
       counterpartyName: text(body.counterpartyName, 200),
-      document: { key, originalName, size: buffer.length, sha256: sha256(buffer), pageCount },
+      // The bytes validated above, not the upload: its URL stays writable for minutes.
+      document: await storeOriginal(organization._id, buffer, { originalName, pageCount }),
       signers,
       fields: [],
     };
   }
 
-  const nda = await Nda.create({
-    ...draft,
-    organizationId: organization._id,
-    createdByUserId: actor.id,
-    createdByName: actor.name,
-    createdByEmail: actor.email,
-    customerId,
-    message,
-    expiresAt,
-    reminderIntervalDays,
-    signingOrderEnabled: body.signingOrderEnabled === true,
-    status: "draft",
-  });
+  let nda: INda;
+  try {
+    nda = await Nda.create({
+      ...draft,
+      organizationId: organization._id,
+      createdByUserId: actor.id,
+      createdByName: actor.name,
+      createdByEmail: actor.email,
+      customerId,
+      message,
+      expiresAt,
+      reminderIntervalDays,
+      signingOrderEnabled: body.signingOrderEnabled === true,
+      status: "draft",
+    });
+  } catch (err) {
+    void deleteObject(draft.document.key).catch(() => undefined);
+    throw err;
+  }
+  if (uploadKey) void deleteObject(uploadKey).catch(() => undefined);
 
   await recordNdaEvent({ nda, type: "created", ...userEvent(actor), context: input.context });
   return nda;
 }
 
+/* ------------------------------------------------------------------ */
+/* Draft revisions                                                      */
+/* ------------------------------------------------------------------ */
+
+const DRAFT_CHANGED_MESSAGE =
+  "This draft was changed somewhere else since you opened it. Reload it to get the latest version, then try again.";
+
+/** Optional `revision` a client sends to say which version of the draft it edited. */
+function expectedRevision(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new NdaError("Revision must be a whole number");
+  }
+  return value;
+}
+
+function assertDraftRevision(nda: INda, expected: unknown): void {
+  const revision = expectedRevision(expected);
+  if (revision !== null && revision !== (nda.revision ?? 0)) throw new NdaError(DRAFT_CHANGED_MESSAGE, 409);
+}
+
+/**
+ * Matches the draft only as it was read. Drafts saved before revisions existed
+ * have no field, which counts as revision 0.
+ */
+function draftAsRead(nda: INda): Record<string, unknown> {
+  const revision = nda.revision ?? 0;
+  return {
+    _id: nda._id,
+    organizationId: nda.organizationId,
+    status: "draft",
+    revision: revision === 0 ? { $in: [0, null] } : revision,
+  };
+}
+
+/** Explains why a conditional draft write matched nothing. */
+async function draftConflict(nda: INda, notDraftMessage: string): Promise<NdaError> {
+  const current = await Nda.findOne({ _id: nda._id, organizationId: nda.organizationId }).select("status").lean();
+  if (!current) return new NdaError("NDA not found", 404);
+  if (current.status !== "draft") return new NdaError(notDraftMessage, 409);
+  return new NdaError(DRAFT_CHANGED_MESSAGE, 409);
+}
+
+/**
+ * Applies a PATCH to a draft as one conditional write: it lands only if the
+ * draft is still a draft at the revision read here, so it can never touch an
+ * NDA that was sent meanwhile or silently undo another editor's change.
+ */
 export async function updateNdaDraft(input: {
   nda: INda;
   body: Record<string, unknown>;
 }): Promise<INda> {
   const { nda, body } = input;
-  if (nda.status !== "draft") {
-    throw new NdaError("Only drafts can be edited. Void this NDA and create a new one to change it.", 409);
-  }
+  const notEditable = "Only drafts can be edited. Void this NDA and create a new one to change it.";
+  if (nda.status !== "draft") throw new NdaError(notEditable, 409);
+  assertDraftRevision(nda, body.revision);
 
+  const set: Record<string, unknown> = {};
+  let title = nda.title;
   if (body.title !== undefined) {
-    const title = text(body.title, 200);
+    title = text(body.title, 200);
     if (!title) throw new NdaError("Title is required");
-    nda.title = title;
+    set.title = title;
   }
-  if (body.message !== undefined) nda.message = text(body.message, 2000);
-  if (body.counterpartyName !== undefined) nda.counterpartyName = text(body.counterpartyName, 200);
+  if (body.message !== undefined) set.message = text(body.message, 2000);
+  if (body.counterpartyName !== undefined) set.counterpartyName = text(body.counterpartyName, 200);
   if (body.customerId !== undefined) {
-    nda.customerId = await resolveCustomerId(nda.organizationId, body.customerId);
+    set.customerId = await resolveCustomerId(nda.organizationId, body.customerId);
   }
-  if (body.expiresAt !== undefined) nda.expiresAt = parseExpiry(body.expiresAt);
+  if (body.expiresAt !== undefined) set.expiresAt = parseExpiry(body.expiresAt);
   if (body.reminderIntervalDays !== undefined) {
-    nda.reminderIntervalDays = parseReminderInterval(body.reminderIntervalDays);
+    set.reminderIntervalDays = parseReminderInterval(body.reminderIntervalDays);
   }
   if (body.signingOrderEnabled !== undefined) {
-    nda.signingOrderEnabled = body.signingOrderEnabled === true;
+    set.signingOrderEnabled = body.signingOrderEnabled === true;
   }
 
+  let regeneratedKey: string | null = null;
   if (body.templateData !== undefined) {
     if (nda.source !== "template" || !nda.templateId) {
       throw new NdaError("Only template-based NDAs have editable agreement details");
@@ -763,46 +925,74 @@ export async function updateNdaDraft(input: {
       data,
       reference: nda.reference,
     });
-    const previousKey = nda.document.key;
-    const key = ndaStorageKey(nda.organizationId, "documents", pdfFileName(nda.title));
-    await putObjectBuffer({ key, body: generated.buffer, contentType: "application/pdf" });
-
     const rebuilt = signersAndFieldsFromTemplate({
       kind: template.kind,
       data,
       generated: generated.fields,
       previousSigners: nda.signers,
     });
-    nda.templateId = template.id;
-    nda.templateData = data;
-    nda.kind = template.kind;
-    nda.document = {
-      key,
-      originalName: pdfFileName(nda.title),
-      size: generated.buffer.length,
-      sha256: sha256(generated.buffer),
+    const document = await storeOriginal(nda.organizationId, generated.buffer, {
+      originalName: pdfFileName(title),
       pageCount: generated.pageCount,
-    };
-    nda.signers = rebuilt.signers;
-    nda.fields = rebuilt.fields;
-    if (body.counterpartyName === undefined) nda.counterpartyName = data.partyB.name;
-    nda.markModified("templateData");
-    void deleteObject(previousKey).catch(() => undefined);
+    });
+    regeneratedKey = document.key;
+    Object.assign(set, {
+      templateId: template.id,
+      templateData: data,
+      kind: template.kind,
+      document,
+      signers: rebuilt.signers,
+      fields: rebuilt.fields,
+    });
+    if (body.counterpartyName === undefined) set.counterpartyName = data.partyB.name;
   } else {
+    let signers: INdaSigner[] = nda.signers;
     if (body.signers !== undefined) {
-      nda.signers = normalizeSigners(body.signers);
+      signers = normalizeSigners(body.signers);
+      set.signers = signers;
       // Drop fields that pointed at a removed signer.
-      const signerIds = new Set(nda.signers.map((signer) => signer.id));
-      nda.fields = nda.fields.filter((field) => signerIds.has(field.signerId));
+      const signerIds = new Set(signers.map((signer) => signer.id));
+      set.fields = nda.fields.filter((field) => signerIds.has(field.signerId));
     }
     if (body.fields !== undefined) {
-      nda.fields = normalizeFields(body.fields, nda.signers, nda.document.pageCount);
+      set.fields = normalizeFields(body.fields, signers, nda.document.pageCount);
     }
   }
+  set.lastActivityAt = new Date();
 
-  nda.lastActivityAt = new Date();
-  await nda.save();
-  return nda;
+  let updated: INda | null;
+  try {
+    updated = await Nda.findOneAndUpdate(
+      draftAsRead(nda),
+      { $set: set, $inc: { revision: 1 } },
+      { returnDocument: "after", runValidators: true }
+    );
+  } catch (err) {
+    if (regeneratedKey) void deleteObject(regeneratedKey).catch(() => undefined);
+    throw err;
+  }
+  if (!updated) {
+    if (regeneratedKey) void deleteObject(regeneratedKey).catch(() => undefined);
+    throw await draftConflict(nda, notEditable);
+  }
+  // Only now does nothing point at the previous file.
+  if (regeneratedKey) {
+    void releaseOriginal(nda.organizationId, nda.document.key, nda._id).catch(() => undefined);
+  }
+  return updated;
+}
+
+/** Same position and size, to well within what a person can place by hand. */
+function samePlacement(field: INdaField, placed: GeneratedNdaField): boolean {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  return (
+    field.type === placed.type &&
+    field.page === placed.page &&
+    near(field.x, placed.x) &&
+    near(field.y, placed.y) &&
+    near(field.width, placed.width) &&
+    near(field.height, placed.height)
+  );
 }
 
 export async function duplicateNda(input: {
@@ -811,44 +1001,23 @@ export async function duplicateNda(input: {
   context?: NdaRequestContext;
 }): Promise<INda> {
   const { nda, actor } = input;
-  const key = ndaStorageKey(nda.organizationId, "documents", nda.document.originalName);
-  await copyObject({ sourceKey: nda.document.key, destinationKey: key, contentType: "application/pdf" });
+  const reference = await nextNdaReference(nda.organizationId);
 
-  const signerIdMap = new Map<string, string>();
-  const signers = nda.signers.map((signer) => {
-    const copy = freshSigner({
-      name: signer.name,
-      email: signer.email,
-      company: signer.company,
-      title: signer.title,
-      role: signer.role,
-      order: signer.order,
+  const copySigners = () => {
+    const signerIdMap = new Map<string, string>();
+    const signers = nda.signers.map((signer) => {
+      const copy = freshSigner({
+        name: signer.name,
+        email: signer.email,
+        company: signer.company,
+        title: signer.title,
+        role: signer.role,
+        order: signer.order,
+      });
+      signerIdMap.set(signer.id, copy.id);
+      return copy;
     });
-    signerIdMap.set(signer.id, copy.id);
-    return copy;
-  });
-
-  const copy = await Nda.create({
-    organizationId: nda.organizationId,
-    createdByUserId: actor.id,
-    createdByName: actor.name,
-    createdByEmail: actor.email,
-    reference: await nextNdaReference(nda.organizationId),
-    title: `${nda.title} (Copy)`.slice(0, 200),
-    kind: nda.kind,
-    source: nda.source,
-    templateId: nda.templateId,
-    templateData: nda.templateData,
-    counterpartyName: nda.counterpartyName,
-    customerId: nda.customerId,
-    message: nda.message,
-    signingOrderEnabled: nda.signingOrderEnabled,
-    reminderIntervalDays: nda.reminderIntervalDays,
-    expiresAt: null,
-    status: "draft",
-    document: { ...nda.document, key },
-    signers,
-    fields: nda.fields.map((field) => ({
+    const fields = nda.fields.map((field) => ({
       id: crypto.randomUUID(),
       signerId: signerIdMap.get(field.signerId)!,
       type: field.type,
@@ -860,8 +1029,83 @@ export async function duplicateNda(input: {
       required: field.required,
       label: field.label,
       value: null,
-    })),
-  });
+    }));
+    return { signers, fields };
+  };
+
+  let kind = nda.kind;
+  let document: INdaFile;
+  let parties: { signers: INdaSigner[]; fields: INdaField[] };
+  if (nda.source === "template" && nda.templateId && nda.templateData) {
+    // A generated document prints its reference in every footer, so the copy is
+    // generated afresh for its own reference rather than copied.
+    let template: ResolvedNdaTemplate;
+    try {
+      template = await resolveNdaTemplate(nda.organizationId, nda.templateId, { includeArchived: true });
+    } catch {
+      throw new NdaError("The template this NDA was made from no longer exists, so it cannot be duplicated", 409);
+    }
+    const generated = await generateNdaDocumentPdf({
+      content: template.content,
+      kind: template.kind,
+      data: nda.templateData,
+      reference,
+    });
+    kind = template.kind;
+    document = await storeOriginal(nda.organizationId, generated.buffer, {
+      originalName: nda.document.originalName,
+      pageCount: generated.pageCount,
+    });
+    // The source's fields (including any the sender added or moved) carry over
+    // only if the template still puts every signature block where it was; a
+    // template edited since then gets freshly placed fields instead.
+    const sameLayout =
+      generated.pageCount === nda.document.pageCount &&
+      generated.fields.every((placed) =>
+        nda.fields.some(
+          (field) =>
+            field.signerId === nda.signers[TEMPLATE_PARTIES.indexOf(placed.party)]?.id &&
+            samePlacement(field, placed)
+        )
+      );
+    parties = sameLayout
+      ? copySigners()
+      : signersAndFieldsFromTemplate({ kind: template.kind, data: nda.templateData, generated: generated.fields });
+  } else {
+    document = await storeOriginal(nda.organizationId, await loadNdaOriginal(nda), {
+      originalName: nda.document.originalName,
+      pageCount: nda.document.pageCount,
+    });
+    parties = copySigners();
+  }
+
+  let copy: INda;
+  try {
+    copy = await Nda.create({
+      organizationId: nda.organizationId,
+      createdByUserId: actor.id,
+      createdByName: actor.name,
+      createdByEmail: actor.email,
+      reference,
+      title: `${nda.title} (Copy)`.slice(0, 200),
+      kind,
+      source: nda.source,
+      templateId: nda.templateId,
+      templateData: nda.templateData,
+      counterpartyName: nda.counterpartyName,
+      customerId: nda.customerId,
+      message: nda.message,
+      signingOrderEnabled: nda.signingOrderEnabled,
+      reminderIntervalDays: nda.reminderIntervalDays,
+      expiresAt: null,
+      status: "draft",
+      document,
+      ...parties,
+    });
+  } catch (err) {
+    void deleteObject(document.key).catch(() => undefined);
+    throw err;
+  }
 
   await recordNdaEvent({
     nda: copy,
@@ -877,7 +1121,25 @@ export async function duplicateNda(input: {
 /* Sending                                                              */
 /* ------------------------------------------------------------------ */
 
-export function assertReadyToSend(nda: INda): void {
+/**
+ * A signer's name and role are printed on the signed copy and its certificate.
+ * Text the PDF fonts cannot draw would come out as "?", so it is refused here
+ * (drafts may still hold it) rather than stamped.
+ */
+export async function assertSignerPrintable(signer: Pick<INdaSigner, "name" | "role">): Promise<void> {
+  if (!(await isPrintableInSignedPdf(signer.name))) {
+    throw new NdaError(
+      `"${signer.name}" can't be printed on the signed PDF yet. Enter this signer's name in Latin letters.`
+    );
+  }
+  if (!(await isPrintableInSignedPdf(signer.role))) {
+    throw new NdaError(
+      `The role "${signer.role}" for ${signer.name} can't be printed on the signed PDF yet. Enter it in Latin letters.`
+    );
+  }
+}
+
+export async function assertReadyToSend(nda: INda): Promise<void> {
   if (nda.signers.length === 0) throw new NdaError("Add at least one signer before sending");
 
   const emails = new Set<string>();
@@ -895,6 +1157,7 @@ export function assertReadyToSend(nda: INda): void {
       (field) => field.signerId === signer.id && field.type === "signature"
     );
     if (!hasSignature) throw new NdaError(`Place a signature field for ${signer.name}`);
+    await assertSignerPrintable(signer);
   }
 
   if (nda.expiresAt && nda.expiresAt.getTime() <= Date.now()) {
@@ -915,79 +1178,111 @@ export function signersDueForRequest(nda: Pick<INda, "signers" | "signingOrderEn
   return unsigned.filter((signer) => signer.order === currentOrder && signer.status === "pending");
 }
 
-/** Moves a draft to "sent" and issues a signing token to every signer. */
+/**
+ * Moves a draft to "sent" and issues a signing token to every signer, in one
+ * write conditional on the draft being exactly as checked: a double-clicked
+ * Send issues tokens once, and an edit that lands first makes this a 409.
+ */
 export async function markNdaSent(input: {
   nda: INda;
   actor: NdaActor;
+  revision?: unknown;
   context?: NdaRequestContext;
 }): Promise<{ nda: INda; tokens: Map<string, string> }> {
   const { nda, actor } = input;
-  if (nda.status !== "draft") throw new NdaError("This NDA has already been sent", 409);
-  assertReadyToSend(nda);
+  const alreadySent = "This NDA has already been sent";
+  if (nda.status !== "draft") throw new NdaError(alreadySent, 409);
+  assertDraftRevision(nda, input.revision);
+  await assertReadyToSend(nda);
 
   const tokens = new Map<string, string>();
   const now = new Date();
-  for (const signer of nda.signers) {
+  const set: Record<string, unknown> = { status: "sent", sentAt: now, lastActivityAt: now };
+  const arrayFilters: Record<string, unknown>[] = [];
+  nda.signers.forEach((signer, index) => {
     const issued = createSigningToken();
-    signer.tokenHash = issued.tokenHash;
-    signer.tokenEncrypted = issued.tokenEncrypted;
+    set[`signers.$[s${index}].tokenHash`] = issued.tokenHash;
+    set[`signers.$[s${index}].tokenEncrypted`] = issued.tokenEncrypted;
+    arrayFilters.push({ [`s${index}.id`]: signer.id });
     tokens.set(signer.id, issued.token);
-  }
-  nda.status = "sent";
-  nda.sentAt = now;
-  nda.lastActivityAt = now;
-  await nda.save();
+  });
 
-  await recordNdaEvent({ nda, type: "sent", ...userEvent(actor), context: input.context });
-  return { nda, tokens };
+  const sent = await Nda.findOneAndUpdate(
+    draftAsRead(nda),
+    { $set: set, $inc: { revision: 1 } },
+    { arrayFilters, returnDocument: "after" }
+  );
+  if (!sent) throw await draftConflict(nda, alreadySent);
+
+  await recordNdaEvent({ nda: sent, type: "sent", ...userEvent(actor), context: input.context });
+  return { nda: sent, tokens };
 }
 
-/** Marks a signer as emailed (or records why the email failed). */
-export async function recordSignerDelivery(input: {
-  nda: Pick<INda, "_id" | "organizationId">;
-  signer: Pick<INdaSigner, "id" | "name" | "email">;
-  error?: string | null;
-}): Promise<void> {
-  const now = new Date();
-  if (input.error) {
-    await Nda.updateOne(
-      { _id: input.nda._id, "signers.id": input.signer.id },
-      { $set: { "signers.$.emailError": input.error.slice(0, 500) } }
-    );
-    await recordNdaEvent({
-      nda: input.nda,
-      type: "email_failed",
-      actorType: "system",
-      signerId: input.signer.id,
-      metadata: { signerName: input.signer.name, signerEmail: input.signer.email },
-    });
-    return;
-  }
+type DeliverySigner = Pick<INdaSigner, "id" | "name" | "email" | "tokenHash">;
 
-  // Only a signer who has not acted yet moves to "sent"; a resend to someone
-  // who already viewed the document must not rewind their status.
-  await Nda.updateOne(
-    { _id: input.nda._id, signers: { $elemMatch: { id: input.signer.id, status: "pending" } } },
+/**
+ * Atomically takes a pending signer's first email, so two dispatches racing
+ * (two signers finishing together, a correction during a signature) cannot
+ * both send it. Bound to the signer's current link: a claim made from a
+ * snapshot taken before a correction matches nothing.
+ */
+export async function claimSignerDelivery(
+  nda: Pick<INda, "_id">,
+  signer: DeliverySigner,
+  claimedAt: Date
+): Promise<boolean> {
+  const result = await Nda.updateOne(
+    {
+      _id: nda._id,
+      status: "sent",
+      signers: { $elemMatch: { id: signer.id, status: "pending", tokenHash: signer.tokenHash } },
+    },
     {
       $set: {
         "signers.$.status": "sent",
-        "signers.$.sentAt": now,
+        "signers.$.sentAt": claimedAt,
         "signers.$.emailError": null,
-        lastActivityAt: now,
+        lastActivityAt: claimedAt,
       },
     }
   );
-  await Nda.updateOne(
-    { _id: input.nda._id, "signers.id": input.signer.id },
-    { $set: { "signers.$.emailError": null } }
-  );
-  await recordNdaEvent({
-    nda: input.nda,
-    type: "sent",
-    actorType: "system",
-    signerId: input.signer.id,
-    metadata: { signerName: input.signer.name, signerEmail: input.signer.email },
-  });
+  return result.modifiedCount === 1;
+}
+
+/**
+ * Records how a delivery went. When a claimed first email fails the signer goes
+ * back to "pending" with the error, so the dashboard offers a resend and the
+ * next dispatch retries; a signer who opened a copied link meanwhile keeps
+ * their status and only gets the error.
+ */
+export async function recordSignerDelivery(input: {
+  nda: Pick<INda, "_id" | "organizationId">;
+  signer: DeliverySigner;
+  claimedAt?: Date | null;
+  error?: string | null;
+}): Promise<void> {
+  const { nda, signer } = input;
+  const metadata = { signerName: signer.name, signerEmail: signer.email };
+  if (!input.error) {
+    await recordNdaEvent({ nda, type: "sent", actorType: "system", signerId: signer.id, metadata });
+    return;
+  }
+
+  const emailError = input.error.slice(0, 500);
+  const current = { id: signer.id, tokenHash: signer.tokenHash };
+  const released = input.claimedAt
+    ? await Nda.updateOne(
+        { _id: nda._id, signers: { $elemMatch: { ...current, status: "sent", sentAt: input.claimedAt } } },
+        { $set: { "signers.$.status": "pending", "signers.$.sentAt": null, "signers.$.emailError": emailError } }
+      )
+    : null;
+  if (!released?.modifiedCount) {
+    await Nda.updateOne(
+      { _id: nda._id, signers: { $elemMatch: current } },
+      { $set: { "signers.$.emailError": emailError } }
+    );
+  }
+  await recordNdaEvent({ nda, type: "email_failed", actorType: "system", signerId: signer.id, metadata });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1003,7 +1298,9 @@ export async function voidNda(input: {
   const reason = text(input.reason, 1000);
   const now = new Date();
   const updated = await Nda.findOneAndUpdate(
-    { _id: input.nda._id, status: "sent" },
+    // Once every party has signed the NDA is complete, even if completion has
+    // not been recorded yet, so it can no longer be voided.
+    { _id: input.nda._id, status: "sent", signers: { $elemMatch: { status: { $ne: "signed" } } } },
     { $set: { status: "voided", voidedAt: now, voidReason: reason || null, lastActivityAt: now } },
     { returnDocument: "after" }
   );
@@ -1025,9 +1322,15 @@ export async function deleteOrArchiveNda(nda: INda): Promise<"deleted" | "archiv
   }
 
   if (nda.status === "draft") {
-    await Nda.deleteOne({ _id: nda._id });
+    // Conditional, so a Send that lands first is never erased.
+    const removed = await Nda.deleteOne({ _id: nda._id, organizationId: nda.organizationId, status: "draft" });
+    if (removed.deletedCount === 0) {
+      const current = await Nda.exists({ _id: nda._id, organizationId: nda.organizationId });
+      if (!current) throw new NdaError("NDA not found", 404);
+      throw new NdaError("This NDA was sent before it could be deleted. Void it before removing it.", 409);
+    }
     await NdaEvent.deleteMany({ ndaId: nda._id });
-    void deleteObject(nda.document.key).catch(() => undefined);
+    void releaseOriginal(nda.organizationId, nda.document.key, nda._id).catch(() => undefined);
     return "deleted";
   }
 
@@ -1208,6 +1511,8 @@ export async function serializeNdaDetail(nda: INda) {
   const events = await NdaEvent.find({ ndaId: nda._id }).sort({ createdAt: 1, _id: 1 }).lean();
   return {
     ...serializeNdaSummary(nda),
+    // Send back with PATCH and send so a stale editor gets a 409 instead of overwriting.
+    revision: nda.revision ?? 0,
     createdByEmail: nda.createdByEmail,
     message: nda.message,
     signingOrderEnabled: nda.signingOrderEnabled,

@@ -70,11 +70,15 @@ export async function sendNdaSignatureRequestEmail(input: {
   });
 }
 
-/** Sends the fully signed copy to every signer and to the sender. */
+/**
+ * Sends the fully signed copy to every signer and to the organization's side
+ * (`team`: the creator, or owners and admins if the creator has left).
+ */
 export async function sendNdaCompletedEmails(input: {
   nda: INda;
   organizationName: string;
   pdf: Buffer | null;
+  team: Array<{ name: string; email: string }>;
 }): Promise<void> {
   const { nda, organizationName, pdf } = input;
   const attach = Boolean(pdf && pdf.length <= MAX_ATTACHMENT_BYTES);
@@ -97,12 +101,10 @@ export async function sendNdaCompletedEmails(input: {
   for (const signer of nda.signers) {
     recipients.set(signer.email, { name: signer.name, viewUrl: signingUrlForSigner(signer) });
   }
-  // The sender gets the dashboard link, even when they also signed.
-  if (isValidNdaEmail(nda.createdByEmail)) {
-    recipients.set(nda.createdByEmail, {
-      name: nda.createdByName || organizationName,
-      viewUrl: ndaDashboardUrl(nda),
-    });
+  // The organization's side gets the dashboard link, even when they also signed.
+  for (const member of input.team) {
+    if (!isValidNdaEmail(member.email)) continue;
+    recipients.set(member.email, { name: member.name || organizationName, viewUrl: ndaDashboardUrl(nda) });
   }
 
   await Promise.allSettled(

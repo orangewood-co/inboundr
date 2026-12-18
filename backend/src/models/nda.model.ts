@@ -167,6 +167,12 @@ export interface INda extends Document {
   expiredAt: Date | null;
   archivedAt: Date | null;
   lastActivityAt: Date;
+  /**
+   * Bumped by every write to a draft and by sending. Draft writes are
+   * conditional on the revision they read, so concurrent edits and a racing
+   * send cannot overwrite each other.
+   */
+  revision: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -283,14 +289,17 @@ const ndaSchema = new Schema<INda>(
     expiredAt: { type: Date, default: null },
     archivedAt: { type: Date, default: null },
     lastActivityAt: { type: Date, default: () => new Date() },
+    revision: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true, minimize: false }
 );
 
 ndaSchema.index({ organizationId: 1, reference: 1 }, { unique: true });
-ndaSchema.index({ organizationId: 1, archivedAt: 1, lastActivityAt: -1 });
-ndaSchema.index({ organizationId: 1, status: 1, lastActivityAt: -1 });
-ndaSchema.index({ organizationId: 1, customerId: 1 });
+// The list sorts by { lastActivityAt: -1, _id: -1 }. These end in that sort so
+// the default list, the status tabs and per-customer lists read in index order.
+ndaSchema.index({ organizationId: 1, archivedAt: 1, lastActivityAt: -1, _id: -1 });
+ndaSchema.index({ organizationId: 1, archivedAt: 1, status: 1, lastActivityAt: -1, _id: -1 });
+ndaSchema.index({ organizationId: 1, customerId: 1, lastActivityAt: -1, _id: -1 });
 // Public signing requests resolve the NDA by token hash.
 ndaSchema.index({ "signers.tokenHash": 1 });
 // Expiry and reminder sweeps scan in-flight NDAs only.

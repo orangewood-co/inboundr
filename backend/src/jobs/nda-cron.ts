@@ -1,9 +1,15 @@
-import { expireOverdueNdas, sendDueNdaReminders } from "../services/nda-signing.service";
+import {
+  completeStalledNdas,
+  expireOverdueNdas,
+  sendDueNdaReminders,
+} from "../services/nda-signing.service";
 
 export function startNdaCron(): void {
   Bun.cron("15 * * * *", async () => {
     try {
-      // Expire first so a lapsed NDA never gets one last reminder.
+      // Finish NDAs everyone has signed before anything can expire them, and
+      // expire before reminding so a lapsed NDA never gets one last reminder.
+      await completeStalledNdas();
       await expireOverdueNdas();
       await sendDueNdaReminders();
     } catch (err) {

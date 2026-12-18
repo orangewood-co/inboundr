@@ -8,7 +8,9 @@ import {
   type INdaSigner,
   type NdaSignatureKind,
 } from "../models/nda.model";
+import { OrganizationMember } from "../models/organization-member.model";
 import { Organization } from "../models/organization.model";
+import { getEmployeeAccessState } from "./employee-access.service";
 import {
   ndaDashboardUrl,
   sendNdaCompletedEmails,
@@ -16,13 +18,21 @@ import {
   sendNdaStatusEmail,
 } from "./nda-email.service";
 import type { BuildSignedNdaPdfInput } from "./nda-pdf.types";
-import { buildSignedNdaPdf } from "./nda-signed-pdf.service";
+import {
+  SignatureImageError,
+  buildSignedNdaPdf,
+  isPrintableInSignedPdf,
+  verifySignatureImage,
+} from "./nda-signed-pdf.service";
 import {
   NdaError,
+  assertSignerPrintable,
+  claimSignerDelivery,
   createSigningToken,
   describeNdaEvent,
   hashSigningToken,
   isValidNdaEmail,
+  loadNdaOriginal,
   markNdaSent,
   ndaSignatureStorageKey,
   ndaSignedStorageKey,
@@ -41,12 +51,11 @@ import {
   putObjectBuffer,
   resolvePublicImageUrl,
 } from "./storage.service";
+import { resolveUsersByIds } from "./user-lookup.service";
 import { decryptSecret } from "../lib/crypto";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{40,64}$/;
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_SIGNATURE_BYTES = 512 * 1024;
-const MAX_SIGNATURE_DIMENSION = 2048;
 const MANUAL_REMINDER_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_AUTOMATIC_REMINDERS = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -67,25 +76,75 @@ async function organizationName(organizationId: Types.ObjectId): Promise<string>
   return organization?.name?.trim() || "Inboundr";
 }
 
-async function notifySender(
+interface NdaContact {
+  userId: string;
+  name: string;
+  email: string;
+}
+
+/**
+ * Who hears about an NDA's outcome on the organization's side: its creator
+ * while they are still a member who can use the NDA module, otherwise the
+ * owners and admins who can. The completion email carries the signed copy,
+ * so someone who has left must never be on this list.
+ */
+async function ndaContacts(nda: INda): Promise<NdaContact[]> {
+  const members = await OrganizationMember.find({
+    organizationId: nda.organizationId,
+    $or: [{ userId: nda.createdByUserId }, { role: { $in: ["owner", "admin"] } }],
+  })
+    .select("_id userId role")
+    .lean();
+  const canUseNdas = async (member: (typeof members)[number]) => {
+    const access = await getEmployeeAccessState({
+      organizationId: nda.organizationId,
+      organizationMemberId: member._id,
+      role: member.role,
+    });
+    return access.enabled && (!access.restricted || access.allowedModules.includes("ndas"));
+  };
+
+  const creator = members.find((member) => member.userId === nda.createdByUserId);
+  const chosen =
+    creator && (await canUseNdas(creator))
+      ? [creator]
+      : (
+          await Promise.all(
+            members
+              .filter((member) => member !== creator)
+              .map(async (member) => ((await canUseNdas(member)) ? member : null))
+          )
+        ).filter((member) => member !== null);
+
+  const users = await resolveUsersByIds(chosen.map((member) => member.userId));
+  return chosen.flatMap((member) => {
+    const user = users.get(member.userId);
+    const isCreator = member.userId === nda.createdByUserId;
+    const email = normalizeNdaEmail(user?.email || (isCreator ? nda.createdByEmail : ""));
+    if (!isValidNdaEmail(email)) return [];
+    return [{ userId: member.userId, name: user?.name || (isCreator ? nda.createdByName : ""), email }];
+  });
+}
+
+async function notifyTeam(
   nda: INda,
+  contacts: NdaContact[],
   notification: { type: string; title: string; body?: string }
 ): Promise<void> {
-  try {
-    await createNotificationForRecipient({
-      organizationId: nda.organizationId,
-      recipientUserId: nda.createdByUserId,
-      type: notification.type,
-      title: notification.title,
-      body: notification.body ?? null,
-      actionUrl: `/ndas/${String(nda._id)}`,
-      entityType: "nda",
-      entityId: String(nda._id),
-    });
-  } catch (err) {
-    // The creator may have left the organization; the audit trail still has it.
-    console.warn(`Could not notify the sender of ${nda.reference}:`, err);
-  }
+  await Promise.all(
+    contacts.map((contact) =>
+      createNotificationForRecipient({
+        organizationId: nda.organizationId,
+        recipientUserId: contact.userId,
+        type: notification.type,
+        title: notification.title,
+        body: notification.body ?? null,
+        actionUrl: `/ndas/${String(nda._id)}`,
+        entityType: "nda",
+        entityId: String(nda._id),
+      }).catch((err) => console.warn(`Could not notify a member about ${nda.reference}:`, err))
+    )
+  );
 }
 
 function tokenForSigner(signer: INdaSigner, tokens?: Map<string, string>): string | null {
@@ -142,6 +201,9 @@ export async function dispatchSignatureRequests(
   await Promise.all(
     due.map(async (signer) => {
       const token = tokenForSigner(signer, tokens);
+      const claimedAt = new Date();
+      // Lost to a dispatch running alongside this one: they are being emailed already.
+      if (token && !(await claimSignerDelivery(nda, signer, claimedAt))) return;
       try {
         if (!token) throw new Error("Signing link is unavailable");
         await sendNdaSignatureRequestEmail({ nda, signer, token, organizationName: orgName });
@@ -150,7 +212,9 @@ export async function dispatchSignatureRequests(
       } catch (err) {
         const message = err instanceof Error ? err.message : "Email could not be sent";
         console.error(`Failed to email NDA ${nda.reference} to a signer:`, err);
-        await recordSignerDelivery({ nda, signer, error: message }).catch(() => undefined);
+        await recordSignerDelivery({ nda, signer, claimedAt: token ? claimedAt : null, error: message }).catch(
+          () => undefined
+        );
         result.failed.push({ signerId: signer.id, name: signer.name, error: message });
       }
     })
@@ -161,6 +225,7 @@ export async function dispatchSignatureRequests(
 export async function sendNda(input: {
   nda: INda;
   actor: NdaActor;
+  revision?: unknown;
   context?: NdaRequestContext;
 }): Promise<{ nda: INda; delivery: NdaDeliveryResult }> {
   const { nda, tokens } = await markNdaSent(input);
@@ -169,8 +234,16 @@ export async function sendNda(input: {
   return { nda: fresh, delivery };
 }
 
-/** Atomically takes the right to remind a signer so parallel sweeps cannot double-send. */
+/**
+ * Atomically takes the right to remind a signer so parallel sweeps cannot
+ * double-send. The claim is bound to the signer's current link and address,
+ * so a reminder built from a snapshot taken before a correction never reaches
+ * the corrected-away recipient. For a signer still "pending" (their first email
+ * failed) the reminder is the first delivery, so the claim also moves them to
+ * "sent", which keeps a racing dispatch from emailing them too.
+ */
 async function claimReminder(nda: INda, signer: INdaSigner, now: Date): Promise<boolean> {
+  const firstDelivery = signer.status === "pending";
   const result = await Nda.updateOne(
     {
       _id: nda._id,
@@ -178,13 +251,20 @@ async function claimReminder(nda: INda, signer: INdaSigner, now: Date): Promise<
       signers: {
         $elemMatch: {
           id: signer.id,
-          status: { $in: OPEN_SIGNER_STATUSES },
+          email: signer.email,
+          tokenHash: signer.tokenHash,
+          status: firstDelivery ? "pending" : { $in: ["sent", "viewed"] },
           lastReminderAt: signer.lastReminderAt,
         },
       },
     },
     {
-      $set: { "signers.$.lastReminderAt": now },
+      $set: {
+        "signers.$.lastReminderAt": now,
+        ...(firstDelivery
+          ? { "signers.$.status": "sent", "signers.$.sentAt": now, "signers.$.emailError": null }
+          : {}),
+      },
       $inc: { "signers.$.reminderCount": 1 },
     }
   );
@@ -201,7 +281,9 @@ async function remindSigner(input: {
   const { nda, signer } = input;
   const token = tokenForSigner(signer);
   if (!token) return false;
-  if (!(await claimReminder(nda, signer, new Date()))) return false;
+  const claimedAt = new Date();
+  if (!(await claimReminder(nda, signer, claimedAt))) return false;
+  const firstDelivery = signer.status === "pending";
 
   try {
     await sendNdaSignatureRequestEmail({
@@ -216,17 +298,16 @@ async function remindSigner(input: {
     await recordSignerDelivery({
       nda,
       signer,
+      claimedAt: firstDelivery ? claimedAt : null,
       error: err instanceof Error ? err.message : "Email could not be sent",
     }).catch(() => undefined);
     return false;
   }
 
-  // A reminder doubles as the first delivery for a signer whose original
-  // email failed.
-  if (signer.status === "pending") {
+  if (!firstDelivery && signer.emailError) {
     await Nda.updateOne(
-      { _id: nda._id, signers: { $elemMatch: { id: signer.id, status: "pending" } } },
-      { $set: { "signers.$.status": "sent", "signers.$.sentAt": new Date(), "signers.$.emailError": null } }
+      { _id: nda._id, signers: { $elemMatch: { id: signer.id, tokenHash: signer.tokenHash } } },
+      { $set: { "signers.$.emailError": null } }
     );
   }
   await recordNdaEvent({
@@ -319,6 +400,7 @@ export async function correctSentSigner(input: {
   if (nda.signers.some((other) => other.id !== signer.id && other.email === email)) {
     throw new NdaError("Each signer needs a different email address");
   }
+  await assertSignerPrintable({ name, role: signer.role });
 
   const issued = createSigningToken();
   // Conditional on the signer still being open, so a signature that lands while the
@@ -377,16 +459,19 @@ export async function correctSentSigner(input: {
 
 async function signedPdfInput(nda: INda, mode: "final" | "preview"): Promise<BuildSignedNdaPdfInput> {
   const [original, events, orgName] = await Promise.all([
-    getObjectBuffer(nda.document.key),
+    loadNdaOriginal(nda),
     mode === "final" ? NdaEvent.find({ ndaId: nda._id }).sort({ createdAt: 1, _id: 1 }).lean() : [],
     organizationName(nda.organizationId),
   ]);
 
+  // A preview can do without an image storage cannot return right now; the
+  // certified copy fails instead and is built again on the next request.
   const loadImage = async (key: string | undefined): Promise<Buffer | null> => {
     if (!key) return null;
     try {
       return await getObjectBuffer(key);
     } catch (err) {
+      if (mode === "final") throw err;
       console.error(`Missing signature image for ${nda.reference}:`, err);
       return null;
     }
@@ -492,31 +577,101 @@ export async function ensureSignedDocument(nda: INda): Promise<{ key: string; bu
   return { key, buffer: built.buffer };
 }
 
+/*
+ * In-progress previews are rebuilt only when what they show changes. The
+ * signing page and dashboard can fetch the document many times a minute, and
+ * each build loads, stamps and re-saves a PDF of up to 15MB.
+ */
+const PREVIEW_TTL_MS = 10 * 60 * 1000;
+const PREVIEW_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+const previewCache = new Map<string, { buffer: Buffer; expiresAt: number }>();
+const previewBuilds = new Map<string, Promise<Buffer>>();
+let previewCacheBytes = 0;
+
+/** Changes whenever a preview's content would: the original, or anything a signature added. */
+function previewKey(nda: INda): string {
+  const signed = nda.signers
+    .filter((signer) => signer.status === "signed")
+    .map((signer) => [signer.id, signer.signedAt, signer.signature?.key ?? null, signer.initials?.key ?? null]);
+  const values = nda.fields.filter((field) => field.value !== null).map((field) => [field.id, field.value]);
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify([String(nda._id), nda.document.key, nda.document.sha256, nda.title, signed, values]))
+    .digest("hex");
+}
+
+function dropPreview(key: string): void {
+  const entry = previewCache.get(key);
+  if (!entry) return;
+  previewCache.delete(key);
+  previewCacheBytes -= entry.buffer.length;
+}
+
+function storePreview(key: string, buffer: Buffer): void {
+  if (buffer.length > PREVIEW_CACHE_MAX_BYTES / 4) return;
+  dropPreview(key);
+  previewCache.set(key, { buffer, expiresAt: Date.now() + PREVIEW_TTL_MS });
+  previewCacheBytes += buffer.length;
+  // Map order is insertion order, so the first keys are the oldest.
+  for (const oldest of previewCache.keys()) {
+    if (previewCacheBytes <= PREVIEW_CACHE_MAX_BYTES) break;
+    dropPreview(oldest);
+  }
+}
+
+async function cachedPreview(nda: INda): Promise<Buffer> {
+  const key = previewKey(nda);
+  const hit = previewCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.buffer;
+  if (hit) dropPreview(key);
+
+  // Concurrent requests for the same preview share one build.
+  let build = previewBuilds.get(key);
+  if (!build) {
+    build = (async () => {
+      try {
+        const { buffer } = await buildSignedNdaPdf(await signedPdfInput(nda, "preview"));
+        storePreview(key, buffer);
+        return buffer;
+      } finally {
+        previewBuilds.delete(key);
+      }
+    })();
+    previewBuilds.set(key, build);
+  }
+  return build;
+}
+
 /**
  * The document as it stands right now: the certified copy once completed,
  * otherwise the original with any signatures collected so far stamped on.
  */
 export async function currentNdaDocument(nda: INda): Promise<Buffer> {
   if (nda.status === "completed") return (await ensureSignedDocument(nda)).buffer;
-  if (nda.signers.some((signer) => signer.status === "signed")) {
-    return (await buildSignedNdaPdf(await signedPdfInput(nda, "preview"))).buffer;
-  }
-  return getObjectBuffer(nda.document.key);
+  if (nda.signers.some((signer) => signer.status === "signed")) return cachedPreview(nda);
+  return loadNdaOriginal(nda);
 }
 
 /* ------------------------------------------------------------------ */
 /* Completion, decline, expiry                                          */
 /* ------------------------------------------------------------------ */
 
+/** Matches "sent" NDAs whose every signer has signed. */
+const FULLY_SIGNED = {
+  "signers.0": { $exists: true },
+  signers: { $not: { $elemMatch: { status: { $ne: "signed" } } } },
+};
+/** Matches NDAs at least one signer has not signed, the only ones that may expire or be voided. */
+const NOT_FULLY_SIGNED = { signers: { $elemMatch: { status: { $ne: "signed" } } } };
+
+function isFullySigned(nda: Pick<INda, "signers">): boolean {
+  return nda.signers.length > 0 && nda.signers.every((signer) => signer.status === "signed");
+}
+
 async function completeNdaIfReady(ndaId: Types.ObjectId): Promise<INda | null> {
   const now = new Date();
   const completed = await Nda.findOneAndUpdate(
-    {
-      _id: ndaId,
-      status: "sent",
-      "signers.0": { $exists: true },
-      signers: { $not: { $elemMatch: { status: { $ne: "signed" } } } },
-    },
+    { _id: ndaId, status: "sent", ...FULLY_SIGNED },
     { $set: { status: "completed", completedAt: now, lastActivityAt: now } },
     { returnDocument: "after" }
   );
@@ -533,9 +688,9 @@ async function completeNdaIfReady(ndaId: Types.ObjectId): Promise<INda | null> {
   }
 
   void (async () => {
-    const orgName = await organizationName(completed.organizationId);
-    await sendNdaCompletedEmails({ nda: completed, organizationName: orgName, pdf });
-    await notifySender(completed, {
+    const [orgName, team] = await Promise.all([organizationName(completed.organizationId), ndaContacts(completed)]);
+    await sendNdaCompletedEmails({ nda: completed, organizationName: orgName, pdf, team });
+    await notifyTeam(completed, team, {
       type: "nda.completed",
       title: `${completed.title} is fully signed`,
       body: "Every party has signed. The completed copy is ready to download.",
@@ -545,10 +700,25 @@ async function completeNdaIfReady(ndaId: Types.ObjectId): Promise<INda | null> {
   return completed;
 }
 
+/**
+ * Completes an NDA whose last signature was stored but whose completion never
+ * ran (the process stopped, or a write failed, in between). Called whenever a
+ * signer or the dashboard opens it and by the cron; harmless otherwise.
+ */
+export async function completeIfFullySigned(nda: INda): Promise<INda> {
+  if (nda.status !== "sent" || !isFullySigned(nda)) return nda;
+  try {
+    return (await completeNdaIfReady(nda._id)) ?? (await Nda.findById(nda._id)) ?? nda;
+  } catch (err) {
+    console.error(`Could not complete fully signed NDA ${nda.reference}:`, err);
+    return nda;
+  }
+}
+
 async function expireNda(nda: INda): Promise<INda | null> {
   const now = new Date();
   const expired = await Nda.findOneAndUpdate(
-    { _id: nda._id, status: "sent", expiresAt: { $lte: now } },
+    { _id: nda._id, status: "sent", expiresAt: { $lte: now }, ...NOT_FULLY_SIGNED },
     { $set: { status: "expired", expiredAt: now, lastActivityAt: now } },
     { returnDocument: "after" }
   );
@@ -556,19 +726,24 @@ async function expireNda(nda: INda): Promise<INda | null> {
 
   await recordNdaEvent({ nda: expired, type: "expired", actorType: "system" });
   void (async () => {
-    await notifySender(expired, {
+    const [orgName, team] = await Promise.all([organizationName(expired.organizationId), ndaContacts(expired)]);
+    await notifyTeam(expired, team, {
       type: "nda.expired",
       title: `${expired.title} expired`,
       body: "The signing deadline passed before every party signed.",
     });
-    await sendNdaStatusEmail({
-      nda: expired,
-      variant: "expired",
-      organizationName: await organizationName(expired.organizationId),
-      to: { name: expired.createdByName, email: expired.createdByEmail },
-      actionUrl: ndaDashboardUrl(expired),
-      actionLabel: "View NDA",
-    });
+    await Promise.all(
+      team.map((contact) =>
+        sendNdaStatusEmail({
+          nda: expired,
+          variant: "expired",
+          organizationName: orgName,
+          to: { name: contact.name, email: contact.email },
+          actionUrl: ndaDashboardUrl(expired),
+          actionLabel: "View NDA",
+        })
+      )
+    );
   })().catch((err) => console.error(`Expiry notifications failed for ${expired.reference}:`, err));
   return expired;
 }
@@ -607,7 +782,8 @@ export async function loadSigningSession(token: string): Promise<NdaSigningSessi
   const found: INda | null = await Nda.findOne({ "signers.tokenHash": tokenHash });
   if (!found || found.status === "draft") throw invalid;
 
-  let nda = found;
+  // Completion first: a fully signed NDA past its deadline is complete, not expired.
+  let nda = await completeIfFullySigned(found);
   if (nda.status === "sent" && nda.expiresAt && nda.expiresAt.getTime() <= Date.now()) {
     // Lost the race to another request or the cron: re-read so the caller sees the real status.
     nda = (await expireNda(nda)) ?? (await Nda.findById(nda._id)) ?? nda;
@@ -644,7 +820,9 @@ export async function recordSigningView(
     {
       _id: nda._id,
       status: "sent",
-      signers: { $elemMatch: { id: signer.id, status: { $in: ["pending", "sent"] } } },
+      signers: {
+        $elemMatch: { id: signer.id, tokenHash: signer.tokenHash, status: { $in: ["pending", "sent"] } },
+      },
     },
     {
       $set: {
@@ -678,12 +856,25 @@ export async function acceptSigningConsent(
   if (signer.consentAcceptedAt) return;
 
   const now = new Date();
+  // Every public write names the link that authenticated it: once a correction
+  // rotates the link, a request still in flight from the old one matches nothing.
   const result = await Nda.updateOne(
-    { _id: nda._id, signers: { $elemMatch: { id: signer.id, consentAcceptedAt: null } } },
+    {
+      _id: nda._id,
+      status: "sent",
+      signers: {
+        $elemMatch: {
+          id: signer.id,
+          tokenHash: signer.tokenHash,
+          status: { $in: OPEN_SIGNER_STATUSES },
+          consentAcceptedAt: null,
+        },
+      },
+    },
     { $set: { "signers.$.consentAcceptedAt": now } }
   );
-  signer.consentAcceptedAt = now;
   if (result.modifiedCount === 0) return;
+  signer.consentAcceptedAt = now;
 
   await recordNdaEvent({
     nda,
@@ -696,10 +887,10 @@ export async function acceptSigningConsent(
   });
 }
 
-function parseSignatureImage(
+async function parseSignatureImage(
   value: unknown,
   label: string
-): { buffer: Buffer; kind: NdaSignatureKind } | null {
+): Promise<{ buffer: Buffer; kind: NdaSignatureKind } | null> {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const dataUrl = String(raw.dataUrl ?? "");
@@ -709,18 +900,16 @@ function parseSignatureImage(
   if (!dataUrl.startsWith(prefix)) throw new NdaError(`${label} must be a PNG image`);
   const buffer = Buffer.from(dataUrl.slice(prefix.length), "base64");
   if (buffer.length > MAX_SIGNATURE_BYTES) throw new NdaError(`${label} image is too large`);
-  if (buffer.length < PNG_MAGIC.length || !buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-    throw new NdaError(`${label} must be a PNG image`);
-  }
-  // A few hundred bytes of PNG can declare a canvas of billions of pixels, and stamping
-  // decodes every one of them, so the declared size is checked before anything is stored.
-  if (buffer.length < 24 || buffer.toString("latin1", 12, 16) !== "IHDR") {
-    throw new NdaError(`${label} must be a PNG image`);
-  }
-  const width = buffer.readUInt32BE(16);
-  const height = buffer.readUInt32BE(20);
-  if (!width || !height || width > MAX_SIGNATURE_DIMENSION || height > MAX_SIGNATURE_DIMENSION) {
-    throw new NdaError(`${label} image is too large`);
+  // A few hundred bytes of PNG can expand to billions of pixels when stamped, and
+  // a damaged one would leave the signed copy without this signature, so the
+  // image is proven to decode, within the size limit, before anything is stored.
+  try {
+    await verifySignatureImage(buffer);
+  } catch (err) {
+    if (err instanceof SignatureImageError && err.problem === "too_large") {
+      throw new NdaError(`${label} image is too large`);
+    }
+    throw new NdaError(`${label} must be a valid PNG image`);
   }
 
   const kind = (NDA_SIGNATURE_KINDS as readonly string[]).includes(String(raw.kind))
@@ -775,8 +964,8 @@ export async function submitNdaSignature(input: {
   const needsSignature = myFields.some((field) => field.type === "signature");
   const needsInitials = myFields.some((field) => field.type === "initials");
 
-  const signature = parseSignatureImage(body.signature, "Signature");
-  const initials = parseSignatureImage(body.initials, "Initials");
+  const signature = needsSignature ? await parseSignatureImage(body.signature, "Signature") : null;
+  const initials = needsInitials ? await parseSignatureImage(body.initials, "Initials") : null;
   if (needsSignature && !signature) throw new NdaError("Add your signature before finishing");
   if (needsInitials && !initials) throw new NdaError("Add your initials before finishing");
 
@@ -807,9 +996,15 @@ export async function submitNdaSignature(input: {
     const value = provided.has(field.id)
       ? provided.get(field.id)!
       : (profileDefaults[field.type] ?? "");
+    const label = field.label || FIELD_LABELS[field.type] || "a required field";
     if (field.required && !value) {
-      const label = field.label || FIELD_LABELS[field.type] || "a required field";
       throw new NdaError(`Fill in "${label}" before finishing`);
+    }
+    // Stamped as typed or not at all: text the PDF fonts lack would print as "?".
+    if (!(await isPrintableInSignedPdf(value))) {
+      throw new NdaError(
+        `"${label}" can't be printed on the signed document in this script yet. Please type it in Latin letters.`
+      );
     }
     values.push({ id: field.id, value: value || null });
   }
@@ -821,8 +1016,8 @@ export async function submitNdaSignature(input: {
     return { key, kind: image.kind };
   };
   const [signatureRef, initialsRef] = await Promise.all([
-    storeImage(needsSignature ? signature : null, "signature"),
-    storeImage(needsInitials ? initials : null, "initials"),
+    storeImage(signature, "signature"),
+    storeImage(initials, "initials"),
   ]);
 
   const set: Record<string, unknown> = {
@@ -847,7 +1042,9 @@ export async function submitNdaSignature(input: {
     {
       _id: nda._id,
       status: "sent",
-      signers: { $elemMatch: { id: signer.id, status: { $in: OPEN_SIGNER_STATUSES } } },
+      signers: {
+        $elemMatch: { id: signer.id, tokenHash: signer.tokenHash, status: { $in: OPEN_SIGNER_STATUSES } },
+      },
     },
     { $set: set },
     { arrayFilters }
@@ -859,38 +1056,43 @@ export async function submitNdaSignature(input: {
     throw new NdaError("This document can no longer be signed", 409);
   }
 
-  await recordNdaEvent({
-    nda,
-    type: "signed",
-    actorType: "signer",
-    signerId: signer.id,
-    actorName: signer.name,
-    actorEmail: signer.email,
-    context,
-    metadata: { signatureKind: signatureRef?.kind ?? null },
-  });
-
-  // The signature is recorded. Everything below is follow-up work and must
-  // never turn a successful signing into an error for the signer.
+  // The signature is stored. Everything below is follow-up work and must never
+  // turn it into an error for the signer. If completion does not run here, the
+  // next time anyone opens the NDA, or the hourly cron, completes it.
   try {
+    await recordNdaEvent({
+      nda,
+      type: "signed",
+      actorType: "signer",
+      signerId: signer.id,
+      actorName: signer.name,
+      actorEmail: signer.email,
+      context,
+      metadata: { signatureKind: signatureRef?.kind ?? null },
+    });
+
     const completed = await completeNdaIfReady(nda._id);
     if (completed) return completed;
 
     const fresh = await Nda.findById(nda._id);
     if (!fresh) return nda;
     const signedCount = fresh.signers.filter((candidate) => candidate.status === "signed").length;
-    void notifySender(fresh, {
-      type: "nda.signed",
-      title: `${signer.name} signed ${fresh.title}`,
-      body: `${signedCount} of ${fresh.signers.length} parties have signed.`,
-    });
+    void ndaContacts(fresh)
+      .then((team) =>
+        notifyTeam(fresh, team, {
+          type: "nda.signed",
+          title: `${signer.name} signed ${fresh.title}`,
+          body: `${signedCount} of ${fresh.signers.length} parties have signed.`,
+        })
+      )
+      .catch((err) => console.warn(`Could not notify the team about ${fresh.reference}:`, err));
     void dispatchSignatureRequests(fresh).catch((err) =>
       console.error(`Failed to notify the next signer of ${fresh.reference}:`, err)
     );
     return fresh;
   } catch (err) {
     console.error(`Post-signing steps failed for ${nda.reference}:`, err);
-    return (await Nda.findById(nda._id)) ?? nda;
+    return (await Nda.findById(nda._id).catch(() => null)) ?? nda;
   }
 }
 
@@ -908,7 +1110,9 @@ export async function declineNdaSigning(input: {
     {
       _id: nda._id,
       status: "sent",
-      signers: { $elemMatch: { id: signer.id, status: { $in: OPEN_SIGNER_STATUSES } } },
+      signers: {
+        $elemMatch: { id: signer.id, tokenHash: signer.tokenHash, status: { $in: OPEN_SIGNER_STATUSES } },
+      },
     },
     {
       $set: {
@@ -936,26 +1140,31 @@ export async function declineNdaSigning(input: {
   });
 
   void (async () => {
-    const orgName = await organizationName(declined.organizationId);
-    await notifySender(declined, {
+    const [orgName, team] = await Promise.all([organizationName(declined.organizationId), ndaContacts(declined)]);
+    await notifyTeam(declined, team, {
       type: "nda.declined",
       title: `${signer.name} declined to sign ${declined.title}`,
       body: reason || undefined,
     });
-    await sendNdaStatusEmail({
-      nda: declined,
-      variant: "declined",
-      organizationName: orgName,
-      to: { name: declined.createdByName, email: declined.createdByEmail },
-      actorName: signer.name,
-      reason,
-      actionUrl: ndaDashboardUrl(declined),
-      actionLabel: "View NDA",
-    });
+    await Promise.all(
+      team.map((contact) =>
+        sendNdaStatusEmail({
+          nda: declined,
+          variant: "declined",
+          organizationName: orgName,
+          to: { name: contact.name, email: contact.email },
+          actorName: signer.name,
+          reason,
+          actionUrl: ndaDashboardUrl(declined),
+          actionLabel: "View NDA",
+        })
+      )
+    );
     // Parties who already signed should know the agreement will not complete.
+    const teamEmails = new Set(team.map((contact) => contact.email));
     await Promise.all(
       declined.signers
-        .filter((other) => other.status === "signed" && other.email !== declined.createdByEmail)
+        .filter((other) => other.status === "signed" && !teamEmails.has(other.email))
         .map((other) =>
           sendNdaStatusEmail({
             nda: declined,
@@ -1049,8 +1258,22 @@ export async function serializeSigningSession(session: NdaSigningSession) {
 /* Scheduled sweeps                                                     */
 /* ------------------------------------------------------------------ */
 
+/** Completes "sent" NDAs every signer has signed; run before expiry so none of them is expired instead. */
+export async function completeStalledNdas(): Promise<number> {
+  const stalled = await Nda.find({ status: "sent", ...FULLY_SIGNED }).select("_id reference").limit(200).lean();
+  let completed = 0;
+  for (const nda of stalled) {
+    try {
+      if (await completeNdaIfReady(nda._id)) completed += 1;
+    } catch (err) {
+      console.error(`Failed to complete NDA ${nda.reference}:`, err);
+    }
+  }
+  return completed;
+}
+
 export async function expireOverdueNdas(): Promise<number> {
-  const overdue = await Nda.find({ status: "sent", expiresAt: { $lte: new Date() } }).limit(200);
+  const overdue = await Nda.find({ status: "sent", expiresAt: { $lte: new Date() }, ...NOT_FULLY_SIGNED }).limit(200);
   let expired = 0;
   for (const nda of overdue) {
     try {

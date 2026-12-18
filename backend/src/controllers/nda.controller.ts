@@ -5,6 +5,7 @@ import { NdaTemplate, type INdaTemplate } from "../models/nda-template.model";
 import type { INdaTemplateData } from "../models/nda.model";
 import { generateNdaDocumentPdf } from "../services/nda-document-pdf.service";
 import {
+  completeIfFullySigned,
   correctSentSigner,
   currentNdaDocument,
   ensureSignedDocument,
@@ -22,8 +23,10 @@ import {
   duplicateNda,
   findOrganizationNda,
   listNdas,
+  loadNdaOriginal,
   ndaRequestContext,
   normalizeTemplateContent,
+  recordNdaDownload,
   recordNdaEvent,
   resolveNdaTemplate,
   restoreNda,
@@ -33,7 +36,7 @@ import {
   voidNda,
   type NdaActor,
 } from "../services/nda.service";
-import { createPresignedUpload, getObjectBuffer } from "../services/storage.service";
+import { createPresignedUpload } from "../services/storage.service";
 
 function actorFrom(req: Request): NdaActor {
   const { user } = req as OrganizationRequest;
@@ -240,20 +243,24 @@ export async function presignNdaUpload(req: Request, res: Response): Promise<voi
 
     if (!fileName) throw new NdaError("File name is required");
     if (contentType !== "application/pdf") throw new NdaError("Only PDF documents can be uploaded");
-    if (!Number.isFinite(size) || size <= 0) throw new NdaError("File size is required");
+    if (!Number.isSafeInteger(size) || size <= 0) throw new NdaError("File size is required");
     if (size > NDA_MAX_PDF_BYTES) {
       throw new NdaError(`PDF must be ${NDA_MAX_PDF_BYTES / 1024 / 1024}MB or smaller`);
     }
 
     res.json(
-      await createPresignedUpload({
-        scope: NDA_STORAGE_SCOPE,
-        organizationId: String(organization._id),
-        fileName,
-        contentType,
-        size,
-        prefixParts: ["uploads"],
-      })
+      await createPresignedUpload(
+        {
+          scope: NDA_STORAGE_SCOPE,
+          organizationId: String(organization._id),
+          fileName,
+          contentType,
+          size,
+          prefixParts: ["uploads"],
+        },
+        // Storage then refuses any body that is not exactly the size checked above.
+        { bindContentLength: true }
+      )
     );
   } catch (err) {
     fail(res, err, "Failed to create upload URL");
@@ -297,10 +304,15 @@ export async function createNda(req: Request, res: Response): Promise<void> {
   }
 }
 
+/** Loads an NDA the dashboard is opening, finishing it first if everyone signed but completion never ran. */
+async function openNda(req: Request) {
+  const { organization } = req as OrganizationRequest;
+  return completeIfFullySigned(await findOrganizationNda(organization._id, String(req.params.id ?? "")));
+}
+
 export async function getNda(req: Request, res: Response): Promise<void> {
   try {
-    const { organization } = req as OrganizationRequest;
-    const nda = await findOrganizationNda(organization._id, String(req.params.id ?? ""));
+    const nda = await openNda(req);
     res.json(await serializeNdaDetail(nda));
   } catch (err) {
     fail(res, err, "Failed to fetch NDA");
@@ -346,6 +358,7 @@ export async function sendNdaForSignature(req: Request, res: Response): Promise<
     const { nda: sent, delivery } = await sendNda({
       nda,
       actor: actorFrom(req),
+      revision: req.body?.revision,
       context: ndaRequestContext(req),
     });
     res.json({ nda: await serializeNdaDetail(sent), delivery });
@@ -374,8 +387,7 @@ export async function remindNdaSigners(req: Request, res: Response): Promise<voi
 
 export async function voidNdaRequest(req: Request, res: Response): Promise<void> {
   try {
-    const { organization } = req as OrganizationRequest;
-    const nda = await findOrganizationNda(organization._id, String(req.params.id ?? ""));
+    const nda = await openNda(req);
     const actor = actorFrom(req);
     const voided = await voidNda({
       nda,
@@ -416,15 +428,14 @@ export async function duplicateNdaRequest(req: Request, res: Response): Promise<
  */
 export async function getNdaDocument(req: Request, res: Response): Promise<void> {
   try {
-    const { organization } = req as OrganizationRequest;
-    const nda = await findOrganizationNda(organization._id, String(req.params.id ?? ""));
+    const nda = await openNda(req);
     const variant = String(req.query.variant ?? "current");
     const download = req.query.download === "1" || req.query.download === "true";
 
     let buffer: Buffer;
     let fileName: string;
     if (variant === "original") {
-      buffer = await getObjectBuffer(nda.document.key);
+      buffer = await loadNdaOriginal(nda);
       fileName = nda.document.originalName;
     } else if (variant === "signed") {
       buffer = (await ensureSignedDocument(nda)).buffer;
@@ -435,16 +446,12 @@ export async function getNdaDocument(req: Request, res: Response): Promise<void>
     }
 
     if (download) {
-      await recordNdaEvent({
+      const actor = actorFrom(req);
+      await recordNdaDownload({
         nda,
-        type: "downloaded",
-        actorType: "user",
-        ...(() => {
-          const actor = actorFrom(req);
-          return { actorUserId: actor.id, actorName: actor.name, actorEmail: actor.email };
-        })(),
+        variant,
+        actor: { userId: actor.id, name: actor.name, email: actor.email },
         context: ndaRequestContext(req),
-        metadata: { variant },
       });
     }
     sendPdf(res, buffer, fileName, download);
@@ -465,7 +472,8 @@ export async function getNdaSignerLink(req: Request, res: Response): Promise<voi
     if (!url) throw new NdaError("Signing link is unavailable for this signer", 409);
 
     const actor = actorFrom(req);
-    await recordNdaEvent({
+    // A copied link is a way to sign as this party, so it is only handed out once the copy is on record.
+    const recorded = await recordNdaEvent({
       nda,
       type: "link_copied",
       actorType: "user",
@@ -476,6 +484,7 @@ export async function getNdaSignerLink(req: Request, res: Response): Promise<voi
       context: ndaRequestContext(req),
       metadata: { signerName: signer.name },
     });
+    if (!recorded) throw new NdaError("Could not load the signing link. Please try again.", 503);
     res.json({ url });
   } catch (err) {
     fail(res, err, "Failed to load signing link");

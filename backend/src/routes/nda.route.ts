@@ -26,6 +26,7 @@ import {
   requireFeature,
   requireOrganization,
 } from "../middleware/auth.middleware";
+import { ndaSignerCorrectionLimiter } from "../middleware/rate-limit.middleware";
 
 const router = Router();
 
@@ -55,6 +56,6 @@ router.post("/:id/void", voidNdaRequest);
 router.post("/:id/duplicate", duplicateNdaRequest);
 router.get("/:id/document", getNdaDocument);
 router.get("/:id/signers/:signerId/link", getNdaSignerLink);
-router.patch("/:id/signers/:signerId", correctNdaSigner);
+router.patch("/:id/signers/:signerId", ndaSignerCorrectionLimiter, correctNdaSigner);
 
 export default router;

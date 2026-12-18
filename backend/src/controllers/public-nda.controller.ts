@@ -9,7 +9,7 @@ import {
   signingState,
   submitNdaSignature,
 } from "../services/nda-signing.service";
-import { NdaError, ndaRequestContext, recordNdaEvent } from "../services/nda.service";
+import { NdaError, ndaRequestContext, recordNdaDownload } from "../services/nda.service";
 
 function fail(res: Response, err: unknown, fallback: string): void {
   if (err instanceof NdaError) {
@@ -54,13 +54,10 @@ export async function getSigningDocument(req: Request, res: Response): Promise<v
     const buffer = await currentNdaDocument(nda);
     const download = req.query.download === "1" || req.query.download === "true";
     if (download && state === "completed") {
-      await recordNdaEvent({
+      await recordNdaDownload({
         nda,
-        type: "downloaded",
-        actorType: "signer",
-        signerId: signer.id,
-        actorName: signer.name,
-        actorEmail: signer.email,
+        variant: "signed",
+        actor: { signerId: signer.id, name: signer.name, email: signer.email },
         context: ndaRequestContext(req),
       });
     }

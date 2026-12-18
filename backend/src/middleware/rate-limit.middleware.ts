@@ -151,6 +151,14 @@ export const recruitmentRerankLimiter = createLimiter({
   keyGenerator: authenticatedUserKey,
 });
 
+/** Every NDA signer correction emails a fresh signing link, so each user gets a small budget. */
+export const ndaSignerCorrectionLimiter = createLimiter({
+  windowMs: 60 * MINUTE,
+  limit: 20,
+  message: "Too many signer changes. Please try again later.",
+  keyGenerator: authenticatedUserKey,
+});
+
 // Public support chat limiters, matching the limits previously enforced
 // in-controller (support-chat.controller.ts).
 
