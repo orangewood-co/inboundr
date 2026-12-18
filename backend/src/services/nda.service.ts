@@ -226,6 +226,13 @@ export function describeNdaEvent(event: Pick<INdaEvent, "type" | "actorName" | "
       return `Reminder sent to ${target || "pending signers"}`;
     case "link_copied":
       return `Signing link for ${target || "a signer"} copied by ${who}`;
+    case "signer_updated": {
+      const previous = typeof metadata.previousEmail === "string" ? metadata.previousEmail : "";
+      const next = typeof metadata.email === "string" ? metadata.email : "";
+      return previous && next && previous !== next
+        ? `${who} changed ${target || "a signer"}'s email from ${previous} to ${next}`
+        : `${who} updated the details for ${target || "a signer"}`;
+    }
     case "voided":
       return `Voided by ${who}`;
     case "expired":

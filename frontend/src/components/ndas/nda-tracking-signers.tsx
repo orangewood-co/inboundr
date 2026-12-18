@@ -223,10 +223,15 @@ function SignerRow({
           <p className="mt-2 text-[11px] text-muted-foreground">
             {signer.reminderCount > 0 ? (
               <>
-                Reminded {plural(signer.reminderCount, "time")}, last{" "}
-                <time dateTime={signer.lastReminderAt ?? undefined} title={formatFullDateTime(signer.lastReminderAt)}>
-                  {relativeTime(signer.lastReminderAt, now)}
-                </time>
+                Reminded {plural(signer.reminderCount, "time")}
+                {signer.lastReminderAt ? (
+                  <>
+                    , last{" "}
+                    <time dateTime={signer.lastReminderAt} title={formatFullDateTime(signer.lastReminderAt)}>
+                      {relativeTime(signer.lastReminderAt, now)}
+                    </time>
+                  </>
+                ) : null}
                 .
               </>
             ) : null}

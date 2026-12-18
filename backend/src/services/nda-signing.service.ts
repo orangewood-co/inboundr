@@ -299,8 +299,10 @@ export async function correctSentSigner(input: {
   nda: INda;
   signerId: string;
   body: Record<string, unknown>;
+  actor: NdaActor;
+  context: NdaRequestContext;
 }): Promise<{ nda: INda; delivery: NdaDeliveryResult }> {
-  const { nda, body } = input;
+  const { nda, body, actor } = input;
   if (nda.status !== "sent") {
     throw new NdaError("Signers can only be corrected while an NDA is out for signature", 409);
   }
@@ -319,21 +321,53 @@ export async function correctSentSigner(input: {
   }
 
   const issued = createSigningToken();
-  signer.name = name;
-  signer.email = email;
-  signer.tokenHash = issued.tokenHash;
-  signer.tokenEncrypted = issued.tokenEncrypted;
-  signer.status = "pending";
-  signer.sentAt = null;
-  signer.viewedAt = null;
-  signer.consentAcceptedAt = null;
-  signer.lastReminderAt = null;
-  signer.emailError = null;
-  nda.lastActivityAt = new Date();
-  await nda.save();
+  // Conditional on the signer still being open, so a signature that lands while the
+  // sender is typing the correction is never rolled back to "pending".
+  const updated = await Nda.findOneAndUpdate(
+    {
+      _id: nda._id,
+      status: "sent",
+      signers: { $elemMatch: { id: signer.id, status: { $in: OPEN_SIGNER_STATUSES } } },
+    },
+    {
+      $set: {
+        "signers.$[signer].name": name,
+        "signers.$[signer].email": email,
+        "signers.$[signer].tokenHash": issued.tokenHash,
+        "signers.$[signer].tokenEncrypted": issued.tokenEncrypted,
+        "signers.$[signer].status": "pending",
+        "signers.$[signer].sentAt": null,
+        "signers.$[signer].viewedAt": null,
+        "signers.$[signer].consentAcceptedAt": null,
+        "signers.$[signer].lastReminderAt": null,
+        "signers.$[signer].reminderCount": 0,
+        "signers.$[signer].emailError": null,
+        lastActivityAt: new Date(),
+      },
+    },
+    { arrayFilters: [{ "signer.id": signer.id }], returnDocument: "after" }
+  );
+  if (!updated) throw new NdaError("This signer has already responded", 409);
 
-  const delivery = await dispatchSignatureRequests(nda, new Map([[signer.id, issued.token]]));
-  const fresh = (await Nda.findById(nda._id)) ?? nda;
+  await recordNdaEvent({
+    nda: updated,
+    type: "signer_updated",
+    actorType: "user",
+    actorUserId: actor.id,
+    actorName: actor.name,
+    actorEmail: actor.email,
+    signerId: signer.id,
+    context: input.context,
+    metadata: {
+      signerName: name,
+      previousName: signer.name,
+      previousEmail: signer.email,
+      email,
+    },
+  });
+
+  const delivery = await dispatchSignatureRequests(updated, new Map([[signer.id, issued.token]]));
+  const fresh = (await Nda.findById(nda._id)) ?? updated;
   return { nda: fresh, delivery };
 }
 

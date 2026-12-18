@@ -14,6 +14,7 @@ import {
   SendIcon,
   ShieldCheckIcon,
   SignatureIcon,
+  UserPenIcon,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -35,6 +36,7 @@ const EVENT_STYLES: Record<string, { icon: ComponentType<{ className?: string }>
   declined: { icon: CircleXIcon, className: "bg-destructive/10 text-destructive" },
   reminder_sent: { icon: BellIcon, className: "bg-info/10 text-info" },
   link_copied: { icon: LinkIcon, className: "bg-muted text-muted-foreground" },
+  signer_updated: { icon: UserPenIcon, className: "bg-muted text-muted-foreground" },
   voided: { icon: BanIcon, className: "bg-muted text-foreground" },
   expired: { icon: HourglassIcon, className: "bg-warning/10 text-warning" },
   completed: { icon: BadgeCheckIcon, className: "bg-success/15 text-success" },

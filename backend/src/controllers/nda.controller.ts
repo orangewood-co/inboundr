@@ -490,6 +490,8 @@ export async function correctNdaSigner(req: Request, res: Response): Promise<voi
       nda,
       signerId: String(req.params.signerId ?? ""),
       body: (req.body ?? {}) as Record<string, unknown>,
+      actor: actorFrom(req),
+      context: ndaRequestContext(req),
     });
     res.json({ nda: await serializeNdaDetail(updated), delivery });
   } catch (err) {

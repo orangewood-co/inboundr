@@ -121,11 +121,22 @@ function endpoint(token: string, suffix = ""): string {
   return `${API_ORIGIN}/api/v1/public/ndas/${encodeURIComponent(token)}${suffix}`
 }
 
+/** A response the API rejected. `status` tells a dead link (404) from a passing failure. */
+export class SigningApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = "SigningApiError"
+    this.status = status
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
   const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null
   if (!response.ok) {
-    throw new Error(body?.error ?? "Something went wrong. Please try again.")
+    throw new SigningApiError(body?.error ?? "Something went wrong. Please try again.", response.status)
   }
   return body as T
 }

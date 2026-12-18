@@ -10,6 +10,7 @@ export const NDA_EVENT_TYPES = [
   "declined",
   "reminder_sent",
   "link_copied",
+  "signer_updated",
   "voided",
   "expired",
   "completed",

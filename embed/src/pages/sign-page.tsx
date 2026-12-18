@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react"
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react"
 
-import { getSigningSession, type SigningSession } from "@/lib/sign-api"
+import { getSigningSession, SigningApiError, type SigningSession } from "@/lib/sign-api"
 import { draftHasWork, EMPTY_DRAFT, type SigningDraft } from "@/components/sign/draft"
 import { describeError, isSigningSession } from "@/components/sign/format"
 import { loadPdfPages, prefetchSigningDocument } from "@/components/sign/pdf-loader"
@@ -14,7 +14,7 @@ import "@/components/sign/sign.css"
 
 export default function SignPage({ token }: { token: string }) {
   const [session, setSession] = useState<SigningSession | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<{ message: string; invalidLink: boolean } | null>(null)
   const [attempt, setAttempt] = useState(0)
   // The signer's work lives here, above every screen, so nothing is lost when
   // the session is refreshed or a submit fails.
@@ -26,10 +26,15 @@ export default function SignPage({ token }: { token: string }) {
       (next) => {
         if (!alive) return
         if (isSigningSession(next)) setSession(next)
-        else setLoadError("Something went wrong while opening this document. Please try again.")
+        else setLoadError({ message: "Something went wrong while opening this document. Please try again.", invalidLink: false })
       },
       (error: unknown) => {
-        if (alive) setLoadError(describeError(error, "This signing link is not valid."))
+        if (!alive) return
+        setLoadError({
+          message: describeError(error, "This signing link is not valid."),
+          // A link the server does not recognise will not start working on a retry.
+          invalidLink: error instanceof SigningApiError && error.status === 404,
+        })
       }
     )
     return () => {
@@ -73,7 +78,8 @@ export default function SignPage({ token }: { token: string }) {
   if (!session) {
     content = loadError ? (
       <LoadFailure
-        message={loadError}
+        message={loadError.message}
+        invalidLink={loadError.invalidLink}
         onRetry={() => {
           setLoadError(null)
           setAttempt((value) => value + 1)
@@ -100,7 +106,15 @@ export default function SignPage({ token }: { token: string }) {
   return <div className="h-full bg-stone-100 text-stone-900">{content}</div>
 }
 
-function LoadFailure({ message, onRetry }: { message: string; onRetry: () => void }) {
+function LoadFailure({
+  message,
+  invalidLink,
+  onRetry,
+}: {
+  message: string
+  invalidLink: boolean
+  onRetry: () => void
+}) {
   return (
     <main className="flex h-full items-center justify-center overflow-y-auto px-4 py-8">
       <div className="w-full max-w-md">
@@ -109,16 +123,20 @@ function LoadFailure({ message, onRetry }: { message: string; onRetry: () => voi
             <CircleAlertIcon aria-hidden className="size-6" />
           </span>
           <h1 className="mt-5 font-display text-2xl font-semibold tracking-tight text-stone-900">
-            We couldn't open this document
+            {invalidLink ? "This signing link isn't valid" : "We couldn't open this document"}
           </h1>
-          <p className="mt-2 text-[15px] leading-relaxed text-stone-600">{message}</p>
+          {invalidLink ? null : <p className="mt-2 text-[15px] leading-relaxed text-stone-600">{message}</p>}
           <p className="mt-2 text-sm leading-relaxed text-stone-500">
-            If you opened this from an email, make sure you used the complete link, or ask the sender for a new one.
+            {invalidLink
+              ? "It may have been replaced by a newer one. If you opened it from an email, make sure you used the complete link from the most recent message, or ask the sender for a new one."
+              : "If you opened this from an email, make sure you used the complete link, or ask the sender for a new one."}
           </p>
-          <SignButton variant="secondary" onClick={onRetry} className="mt-6 w-full sm:w-auto">
-            <RefreshCwIcon aria-hidden />
-            Try again
-          </SignButton>
+          {invalidLink ? null : (
+            <SignButton variant="secondary" onClick={onRetry} className="mt-6 w-full sm:w-auto">
+              <RefreshCwIcon aria-hidden />
+              Try again
+            </SignButton>
+          )}
         </div>
         <SecuredNote className="mt-6" />
       </div>

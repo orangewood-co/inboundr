@@ -58,7 +58,8 @@ export function relativeTime(value: string | null | undefined, now: number): str
   const time = toTime(value)
   if (time === null) return "-"
   let duration = (time - now) / 1000
-  if (Math.abs(duration) < 60) return duration <= 0 ? "just now" : "in under a minute"
+  // The clock is floored to its step, so something that just happened can sit slightly ahead of it.
+  if (Math.abs(duration) < 60) return duration <= CLOCK_STEP_MS / 1000 ? "just now" : "in under a minute"
   for (const division of RELATIVE_DIVISIONS) {
     if (Math.abs(duration) < division.amount) {
       return relativeFormatter.format(Math.round(duration), division.unit)
