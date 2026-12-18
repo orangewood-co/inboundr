@@ -1,0 +1,316 @@
+/* Signing page styles that are awkward as utilities. Colors come from the
+   --sign-* variables (see theme.ts). They live on :root rather than the page
+   element because dialogs and menus are portalled to <body>. These are the
+   neutral defaults; the organization's accent replaces them at runtime. */
+
+:root {
+  --sign-accent: #1c1917;
+  --sign-on-accent: #ffffff;
+  --sign-accent-text: #292524;
+  --sign-accent-soft: rgb(41 37 36 / 0.07);
+  --sign-accent-ring: rgb(41 37 36 / 0.28);
+}
+
+/* ---------- Sheets and dialogs ---------- */
+
+@keyframes sign-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes sign-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sign-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes sign-sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes sign-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+@keyframes sign-dialog-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+.sign-sheet-overlay[data-state="open"] {
+  animation: sign-fade-in 200ms ease-out;
+}
+
+/* At least as long as the sheet's own exit: the sheet lives inside the
+   overlay and is removed with it. */
+.sign-sheet-overlay[data-state="closed"] {
+  animation: sign-fade-out 200ms ease-in;
+}
+
+.sign-sheet[data-state="open"] {
+  animation: sign-sheet-in 360ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.sign-sheet[data-state="closed"] {
+  animation: sign-sheet-out 200ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+@media (min-width: 640px) {
+  .sign-sheet[data-state="open"] {
+    animation: sign-dialog-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .sign-sheet[data-state="closed"] {
+    animation: sign-dialog-out 140ms ease-in;
+  }
+}
+
+/* ---------- Document pages ---------- */
+
+.sign-page .react-pdf__Page {
+  position: absolute !important;
+  inset: 0;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  background: transparent !important;
+}
+
+/* Stretch the canvas to the wrapper so it lines up exactly with the field
+   overlay, which is positioned in percentages of the same wrapper. */
+.sign-page .react-pdf__Page__canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.sign-page .textLayer {
+  z-index: 1;
+}
+
+/* ---------- Fields ---------- */
+
+/* The button is the size container; its body uses cqh units, which only
+   resolve against an ancestor container, never the element itself. */
+.sign-field {
+  position: absolute;
+  container-type: size;
+  display: block;
+  padding: 0;
+  overflow: visible;
+  border-radius: 3px;
+  font-family: var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.sign-field__body {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  gap: 0.3em;
+  overflow: hidden;
+  /* Mirrors the server's stamping (nda-signed-pdf.service.ts): 2pt padding
+     and clamp(6pt, 62% of the field height, 12pt), with --page-scale
+     converting PDF points to on-screen pixels. */
+  padding: 0 calc(2px * var(--page-scale, 1));
+  font-size: clamp(calc(6px * var(--page-scale, 1)), 62cqh, calc(12px * var(--page-scale, 1)));
+  line-height: 1.1;
+}
+
+/* Expands the tap target to at least 44px on touch screens without
+   changing where the field is drawn. */
+@media (pointer: coarse) {
+  .sign-field::before {
+    content: "";
+    position: absolute;
+    top: min(-2px, calc((100% - 44px) / 2));
+    bottom: min(-2px, calc((100% - 44px) / 2));
+    left: min(-2px, calc((100% - 44px) / 2));
+    right: min(-2px, calc((100% - 44px) / 2));
+  }
+}
+
+.sign-field:focus-visible {
+  outline: 2px solid var(--sign-accent-text);
+  outline-offset: 2px;
+}
+
+/* Calls to action stay legible even when the page is shown small on a phone. */
+.sign-field[data-state="todo"] .sign-field__body {
+  padding: 0 max(3px, 6cqh);
+  font-size: clamp(9px, 50cqh, max(12px, calc(11px * var(--page-scale, 1))));
+}
+
+.sign-field[data-state="todo"][data-required="true"] {
+  border: 1.5px solid var(--sign-accent-text);
+  background: color-mix(in srgb, var(--sign-accent-soft), white 55%);
+  color: var(--sign-accent-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(28 25 23 / 0.08);
+}
+
+.sign-field[data-state="todo"][data-required="true"]:hover {
+  background: var(--sign-accent-soft);
+}
+
+.sign-field[data-state="todo"][data-required="false"] {
+  border: 1.5px dashed #a8a29e;
+  background: rgb(255 255 255 / 0.7);
+  color: #57534e;
+  font-weight: 500;
+}
+
+.sign-field[data-state="todo"][data-required="false"]:hover {
+  border-color: #78716c;
+  background: rgb(250 250 249 / 0.92);
+}
+
+.sign-field[data-state="done"] {
+  border: 1px dashed color-mix(in srgb, var(--sign-accent-text) 35%, transparent);
+  background: transparent;
+  color: #111827;
+  font-weight: 400;
+}
+
+.sign-field[data-state="done"]:hover {
+  border-style: solid;
+  background: color-mix(in srgb, var(--sign-accent-soft), transparent 40%);
+}
+
+.sign-field[data-type="date"] {
+  border: 1px dashed #d6d3d1;
+  background: rgb(250 250 249 / 0.75);
+  color: #57534e;
+  cursor: help;
+}
+
+.sign-field__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sign-field__icon {
+  flex-shrink: 0;
+  width: 1.1em;
+  height: 1.1em;
+}
+
+.sign-field__required {
+  flex-shrink: 0;
+  margin-left: -0.15em;
+  color: #dc2626;
+}
+
+.sign-field__image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: left center;
+  pointer-events: none;
+}
+
+.sign-field__check {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  display: flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: #059669;
+  color: white;
+  box-shadow: 0 0 0 2px white;
+}
+
+.sign-field__check svg {
+  width: 10px;
+  height: 10px;
+}
+
+@keyframes sign-field-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--sign-accent-ring);
+  }
+  70% {
+    box-shadow: 0 0 0 12px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.sign-field[data-highlight="true"] {
+  outline: 2.5px solid var(--sign-accent-text);
+  outline-offset: 3px;
+  animation: sign-field-pulse 1.1s ease-out 3;
+}
+
+/* ---------- Status toast ---------- */
+
+@keyframes sign-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.sign-toast {
+  animation: sign-toast-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ---------- Drawing pad ---------- */
+
+.sign-pad-canvas {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ---------- Reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .sign-sheet[data-state="open"],
+  .sign-sheet[data-state="closed"] {
+    animation-name: sign-fade-in;
+    animation-duration: 120ms;
+  }
+
+  .sign-sheet[data-state="closed"] {
+    animation-name: sign-fade-out;
+  }
+
+  .sign-field[data-highlight="true"] {
+    animation: none;
+  }
+
+  .sign-field {
+    transition: none;
+  }
+
+  .sign-toast {
+    animation: none;
+  }
+}

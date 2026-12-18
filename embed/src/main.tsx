@@ -1,4 +1,4 @@
-import { StrictMode } from "react"
+import { lazy, StrictMode, Suspense } from "react"
 import { createRoot } from "react-dom/client"
 
 import "./index.css"
@@ -10,6 +10,10 @@ import NotFound from "./pages/not-found"
 import SupportPage from "./pages/support-page"
 import CareersPage from "./pages/careers-page"
 
+// The signing page pulls in the PDF renderer, so it loads on demand and the
+// other embed surfaces stay small.
+const SignPage = lazy(() => import("./pages/sign-page"))
+
 const path = window.location.pathname.replace(/\/+$/, "")
 const params = new URLSearchParams(window.location.search)
 
@@ -19,6 +23,7 @@ const attendanceMatch = path.match(/^\/attendance\/(.+)$/)
 const driveMatch = path.match(/^\/d\/(.+)$/)
 const supportMatch = path.match(/^\/support\/(.+)$/)
 const careersMatch = path.match(/^\/careers\/([^/]+)(?:\/(?:jobs\/)?([^/]+))?$/)
+const signMatch = path.match(/^\/sign\/([^/]+)$/)
 
 let page: React.ReactNode
 if (careersMatch) {
@@ -43,6 +48,12 @@ if (careersMatch) {
   page = <LinkPage code={linkMatch[1]} />
 } else if (driveMatch) {
   page = <DriveSharePage token={driveMatch[1]} />
+} else if (signMatch) {
+  page = (
+    <Suspense fallback={null}>
+      <SignPage token={decodeURIComponent(signMatch[1])} />
+    </Suspense>
+  )
 } else {
   page = <NotFound />
 }
