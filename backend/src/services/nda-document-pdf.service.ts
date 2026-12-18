@@ -82,6 +82,9 @@ const SIGNATURE = {
   fieldWidth: 190,
   dateFieldWidth: 110,
   dateFieldHeight: 16,
+  // How far the date field's box extends below the "Date:" baseline. The stamper centres
+  // the value vertically in the box, and this offset lands its baseline on the label's.
+  dateFieldDescent: 4.5,
   rowGap: 5,
   // The date field's box rises above its baseline, so it needs more clearance
   // from the row above than plain text rows do.
@@ -483,7 +486,7 @@ function drawSignatures(doc: Doc, parties: SignatureParty[], layout: SignatureLa
             party.party,
             "date",
             valueX,
-            baseline - SIGNATURE.dateFieldHeight + 3,
+            baseline - SIGNATURE.dateFieldHeight + SIGNATURE.dateFieldDescent,
             SIGNATURE.dateFieldWidth,
             SIGNATURE.dateFieldHeight
           )

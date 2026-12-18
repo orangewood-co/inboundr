@@ -46,6 +46,7 @@ import { decryptSecret } from "../lib/crypto";
 const TOKEN_RE = /^[A-Za-z0-9_-]{40,64}$/;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_SIGNATURE_BYTES = 512 * 1024;
+const MAX_SIGNATURE_DIMENSION = 2048;
 const MANUAL_REMINDER_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_AUTOMATIC_REMINDERS = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -677,6 +678,16 @@ function parseSignatureImage(
   if (buffer.length < PNG_MAGIC.length || !buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
     throw new NdaError(`${label} must be a PNG image`);
   }
+  // A few hundred bytes of PNG can declare a canvas of billions of pixels, and stamping
+  // decodes every one of them, so the declared size is checked before anything is stored.
+  if (buffer.length < 24 || buffer.toString("latin1", 12, 16) !== "IHDR") {
+    throw new NdaError(`${label} must be a PNG image`);
+  }
+  const width = buffer.readUInt32BE(16);
+  const height = buffer.readUInt32BE(20);
+  if (!width || !height || width > MAX_SIGNATURE_DIMENSION || height > MAX_SIGNATURE_DIMENSION) {
+    throw new NdaError(`${label} image is too large`);
+  }
 
   const kind = (NDA_SIGNATURE_KINDS as readonly string[]).includes(String(raw.kind))
     ? (raw.kind as NdaSignatureKind)
@@ -783,6 +794,8 @@ export async function submitNdaSignature(input: {
   const set: Record<string, unknown> = {
     "signers.$[signer].status": "signed",
     "signers.$[signer].signedAt": now,
+    // Signing implies viewing, even when the view request itself was never recorded.
+    "signers.$[signer].viewedAt": signer.viewedAt ?? now,
     "signers.$[signer].signature": signatureRef,
     "signers.$[signer].initials": initialsRef,
     "signers.$[signer].signedIp": context.ip,
@@ -1017,14 +1030,16 @@ export async function expireOverdueNdas(): Promise<number> {
 
 export async function sendDueNdaReminders(): Promise<number> {
   const now = Date.now();
-  const candidates = await Nda.find({
+  // Streamed rather than capped: a fixed limit would starve the same NDAs every run
+  // once more than that many are out for signature.
+  const candidates = Nda.find({
     status: "sent",
     reminderIntervalDays: { $ne: null },
     $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date(now) } }],
-  }).limit(500);
+  }).cursor();
 
   let reminded = 0;
-  for (const nda of candidates) {
+  for await (const nda of candidates) {
     const intervalMs = (nda.reminderIntervalDays ?? 0) * DAY_MS;
     if (intervalMs <= 0) continue;
 
