@@ -19,6 +19,7 @@ export type FeedbackModule =
   | "projects"
   | "forms"
   | "links"
+  | "ndas"
   | "drive"
   | "settings"
 
@@ -104,6 +105,7 @@ export const FEEDBACK_MODULE_OPTIONS: { value: FeedbackModule; label: string }[]
   { value: "projects", label: "Projects" },
   { value: "forms", label: "Forms" },
   { value: "links", label: "Links" },
+  { value: "ndas", label: "NDAs" },
   { value: "drive", label: "Drive" },
   { value: "settings", label: "Settings" },
 ]
@@ -123,6 +125,7 @@ const PATH_SEGMENT_TO_MODULE: Record<string, FeedbackModule> = {
   projects: "projects",
   forms: "forms",
   links: "links",
+  ndas: "ndas",
   drive: "drive",
   settings: "settings",
 }
