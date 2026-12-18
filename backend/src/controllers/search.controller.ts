@@ -9,6 +9,9 @@ import { Ticket } from "../models/ticket.model";
 import { Form } from "../models/form.model";
 import { ShortLink } from "../models/short-link.model";
 import { DriveNode } from "../models/drive-node.model";
+import { Nda } from "../models/nda.model";
+import { getEmployeeAccessState } from "../services/employee-access.service";
+import { hasEffectiveFeature } from "../services/entitlement.service";
 import {
   getCurrentProjectEmployee,
   readableProjectFilter,
@@ -29,6 +32,7 @@ type SearchType =
   | "ticket"
   | "form"
   | "link"
+  | "nda"
   | "driveFile";
 
 type SearchResult = {
@@ -448,6 +452,53 @@ async function searchLinks(
   }));
 }
 
+// NDAs are confidential, so unlike the other groups they are only searched for
+// members who can open the module.
+async function searchNdas(
+  orgReq: OrganizationRequest,
+  query: string,
+  limit: number
+): Promise<SearchResult[]> {
+  if (!hasEffectiveFeature(orgReq.organization, "ndas")) return [];
+  const access = await getEmployeeAccessState({
+    organizationId: orgReq.organization._id,
+    organizationMemberId: orgReq.organizationMembership?._id ?? null,
+    role: orgReq.organizationMembership.role,
+  });
+  if (!access.enabled || (access.restricted && !access.allowedModules.includes("ndas"))) {
+    return [];
+  }
+
+  const regex = new RegExp(escapeRegex(query), "i");
+  const ndas = await Nda.find({
+    organizationId: orgReq.organization._id,
+    archivedAt: null,
+    $or: [
+      { title: regex },
+      { reference: regex },
+      { counterpartyName: regex },
+      { "signers.name": regex },
+      { "signers.email": regex },
+    ],
+  })
+    .select("title reference counterpartyName status lastActivityAt")
+    .sort({ lastActivityAt: -1 })
+    .limit(limit)
+    .lean();
+
+  return ndas.map((nda) => ({
+    type: "nda",
+    id: nda._id.toString(),
+    title: nda.title,
+    subtitle: compactSubtitle([nda.reference, nda.counterpartyName]),
+    metadata: {
+      reference: nda.reference,
+      status: nda.status,
+    },
+    url: `/ndas/${nda._id.toString()}`,
+  }));
+}
+
 async function searchProjects(
   orgReq: OrganizationRequest,
   query: string,
@@ -557,6 +608,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
           tickets: [],
           forms: [],
           links: [],
+          ndas: [],
           driveFiles: [],
         },
         total: 0,
@@ -577,6 +629,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       tickets,
       forms,
       links,
+      ndas,
       driveFiles,
     ] = await Promise.all([
       searchCustomers(organizationObjectId, query, limit),
@@ -589,6 +642,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       searchTickets(organizationObjectId, query, limit),
       searchForms(organizationObjectId, query, limit),
       searchLinks(organizationObjectId, query, limit),
+      searchNdas(orgReq, query, limit),
       searchDriveFiles(orgReq, query, limit),
     ]);
 
@@ -603,6 +657,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       tickets,
       forms,
       links,
+      ndas,
       driveFiles,
     };
 

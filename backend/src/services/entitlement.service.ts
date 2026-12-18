@@ -19,6 +19,7 @@ export const FEATURE_KEYS = [
   "service_management",
   "recruitment",
   "workflows",
+  "ndas",
 ] as const;
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
 
@@ -54,6 +55,7 @@ export const FEATURE_CATALOG: FeatureDefinition[] = [
   { key: "service_management", label: "Service Management", description: "Service requests, visits, equipment, workflow, and service history." },
   { key: "recruitment", label: "Recruitment", description: "Jobs, candidates, application pipelines, and hiring activity." },
   { key: "workflows", label: "Workflows", description: "Node-based automations on top of the RFQ and Quotes flow." },
+  { key: "ndas", label: "NDAs", description: "Create NDAs, send them for e-signature, and track signed copies." },
 ];
 
 export const PLAN_DEFINITIONS: PlanDefinition[] = [

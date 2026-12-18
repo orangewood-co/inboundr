@@ -265,6 +265,8 @@ export async function listEmployeeModules(_req: Request, res: Response): Promise
             ? "Service Management"
             : key === "recruitment"
               ? "Recruitment"
+            : key === "ndas"
+              ? "NDAs"
             : key.charAt(0).toUpperCase() + key.slice(1),
     })),
   });
