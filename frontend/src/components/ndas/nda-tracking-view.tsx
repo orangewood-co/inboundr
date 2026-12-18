@@ -62,6 +62,7 @@ import {
   isSignersTurn,
   plural,
   remindableSigners,
+  reminderOutcome,
   sameEmail,
   useNow,
 } from "./nda-tracking-utils"
@@ -150,15 +151,17 @@ export function NdaTrackingView({ nda, onNdaChange, reload }: NdaViewProps) {
   const mySigner = waitingNow.find((signer) => sameEmail(signer.email, viewerEmail)) ?? null
 
   function remind(signer?: NdaSigner) {
-    const targets = signer ? [signer] : remindable
-    const skipped = signer ? [] : waitingNow.filter((candidate) => !remindable.includes(candidate))
+    const before = nda
     void track(signer ? `remind:${signer.id}` : "remind-all", "Failed to send the reminder", async () => {
       const { reminded, nda: updated } = await remindNda(nda._id, signer?.id)
       onNdaChange(updated)
+      // Who was reminded or skipped comes from the server's answer, not the local clock.
+      const outcome = reminderOutcome(before, updated, signer?.id)
       const who =
-        reminded === targets.length
-          ? formatNames(targets.map((target) => target.name))
+        outcome.reminded.length === reminded
+          ? formatNames(outcome.reminded.map((target) => target.name))
           : plural(reminded, "signer")
+      const skipped = outcome.skipped
       toast.success(
         skipped.length > 0
           ? `Reminder sent to ${who}. Skipped ${formatNames(skipped.map((other) => other.name))}, who ${
@@ -166,6 +169,11 @@ export function NdaTrackingView({ nda, onNdaChange, reload }: NdaViewProps) {
             } reminded in the last 5 minutes.`
           : `Reminder sent to ${who}`
       )
+      if (outcome.failed.length > 0) {
+        toast.error(
+          `The reminder email to ${formatNames(outcome.failed.map((target) => target.name))} could not be delivered.`
+        )
+      }
     })
   }
 

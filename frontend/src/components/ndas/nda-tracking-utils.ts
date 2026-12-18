@@ -140,6 +140,38 @@ export function remindableSigners(nda: NdaDetail, now: number): NdaSigner[] {
   )
 }
 
+export interface ReminderOutcome {
+  reminded: NdaSigner[]
+  /** Claimed for a reminder, but the email failed. */
+  failed: NdaSigner[]
+  /** Untouched, which the server only does inside the cooldown. */
+  skipped: NdaSigner[]
+}
+
+/**
+ * What a reminder request did to each signer whose turn it was, read from the
+ * server's copy before and after: a "reminder_sent" event means it went out,
+ * a moved lastReminderAt without one means the email failed.
+ */
+export function reminderOutcome(before: NdaDetail, after: NdaDetail, signerId?: string): ReminderOutcome {
+  const seenEvents = new Set(before.events.map((event) => event._id))
+  const remindedIds = new Set(
+    after.events
+      .filter((event) => event.type === "reminder_sent" && !seenEvents.has(event._id))
+      .map((event) => event.signerId)
+  )
+  const previous = new Map(before.signers.map((signer) => [signer.id, signer]))
+  const outcome: ReminderOutcome = { reminded: [], failed: [], skipped: [] }
+  for (const signer of after.signers) {
+    const earlier = previous.get(signer.id)
+    if (!earlier || !isSignersTurn(before, earlier) || (signerId && signer.id !== signerId)) continue
+    if (remindedIds.has(signer.id)) outcome.reminded.push(signer)
+    else if (signer.lastReminderAt !== earlier.lastReminderAt) outcome.failed.push(signer)
+    else outcome.skipped.push(signer)
+  }
+  return outcome
+}
+
 export function minutesLabel(ms: number): string {
   const minutes = Math.max(1, Math.ceil(ms / 60_000))
   return plural(minutes, "minute")

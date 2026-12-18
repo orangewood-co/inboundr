@@ -1,3 +1,7 @@
+import { useEffect, useRef } from "react"
+import { useBlocker } from "@tanstack/react-router"
+import { format } from "date-fns"
+
 import { API_ORIGIN } from "@/lib/env"
 import type {
   NdaDetail,
@@ -44,6 +48,13 @@ export function expiryDateToIso(value: string): string | null {
 
 export function isAfterToday(value: string): boolean {
   return Boolean(value) && value > localDateValue()
+}
+
+/** "19 December 2026" for a yyyy-mm-dd value, for screen readers; null when empty or malformed. */
+export function spokenDate(value: string): string | null {
+  const [year, month, day] = value.split("-").map(Number)
+  if (!year || !month || !day) return null
+  return format(new Date(year, month - 1, day), "d MMMM yyyy")
 }
 
 export function formatBytes(size: number): string {
@@ -144,6 +155,33 @@ export function describedBy(id: string, error?: string, hint?: unknown): string 
 
 export function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback
+}
+
+/**
+ * Asks before an in-app navigation, reload or tab close drops a dirty form.
+ * Call `allowLeave` right before navigating away after a successful submit.
+ */
+export function useNdaLeaveGuard(dirty: boolean) {
+  const dirtyRef = useRef(dirty)
+  const leavingRef = useRef(false)
+  useEffect(() => {
+    dirtyRef.current = dirty
+  }, [dirty])
+
+  const blocker = useBlocker({
+    shouldBlockFn: () => dirtyRef.current && !leavingRef.current,
+    enableBeforeUnload: () => dirtyRef.current && !leavingRef.current,
+    withResolver: true,
+  })
+
+  return {
+    blocked: blocker.status === "blocked",
+    stay: () => blocker.reset?.(),
+    leave: () => blocker.proceed?.(),
+    allowLeave: () => {
+      leavingRef.current = true
+    },
+  }
 }
 
 /* ------------------------------------------------------------------ */

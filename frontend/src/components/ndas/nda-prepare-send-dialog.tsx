@@ -86,6 +86,8 @@ export interface NdaPrepareSendDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   nda: NdaDetail
+  /** The editor's current title, which may be newer than the saved one. */
+  title: string
   signers: DraftSigner[]
   fieldCounts: ReadonlyMap<string, SignerFieldCount>
   /** Rejects with the server's message when sending fails. */
@@ -120,6 +122,7 @@ export function NdaPrepareSendDialog({
 
 function SendForm({
   nda,
+  title,
   signers,
   fieldCounts,
   onSend,
@@ -193,7 +196,7 @@ function SendForm({
         <DialogTitle>Review and Send</DialogTitle>
         <DialogDescription>
           Each signer gets an email with a private link to review and sign
-          &ldquo;{nda.title}&rdquo;.
+          &ldquo;{title}&rdquo;.
         </DialogDescription>
       </DialogHeader>
 
@@ -290,6 +293,8 @@ function SendForm({
                     type="button"
                     variant="outline"
                     disabled={sending}
+                    // Names the button with its value; the label alone would hide the chosen date.
+                    aria-label={`Expires on, ${expiryDate ? format(expiryDate, "d MMMM yyyy") : "no expiry"}`}
                     data-empty={!expiryDate}
                     className="min-w-0 flex-1 justify-start font-normal data-[empty=true]:text-muted-foreground"
                   >

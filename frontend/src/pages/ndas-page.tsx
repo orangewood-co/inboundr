@@ -66,7 +66,8 @@ export default function NdasPage() {
   const [pageState, setPageState] = useState({ filterKey, page: 1 })
   const page = pageState.filterKey === filterKey ? pageState.page : 1
   const setPage = (next: number) => setPageState({ filterKey, page: next })
-  const [busyId, setBusyId] = useState<string | null>(null)
+  // Several rows can be mid-action at once; each clears only its own id.
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const [voidTarget, setVoidTarget] = useState<NdaSummary | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<NdaSummary | null>(null)
 
@@ -105,13 +106,17 @@ export default function NdasPage() {
   }
 
   async function runBusy(nda: NdaSummary, fallbackError: string, task: () => Promise<void>) {
-    setBusyId(nda._id)
+    setBusyIds((current) => new Set(current).add(nda._id))
     try {
       await task()
     } catch (err) {
       toast.error(errorMessage(err, fallbackError))
     } finally {
-      setBusyId(null)
+      setBusyIds((current) => {
+        const next = new Set(current)
+        next.delete(nda._id)
+        return next
+      })
     }
   }
 
@@ -225,7 +230,7 @@ export default function NdasPage() {
     content = (
       <NdaListTable
         ndas={data.ndas}
-        busyId={busyId}
+        busyIds={busyIds}
         dimmed={listQuery.isPlaceholderData}
         onAction={handleAction}
       />

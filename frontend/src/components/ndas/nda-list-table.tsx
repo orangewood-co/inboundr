@@ -32,12 +32,13 @@ export type NdaListAction = "duplicate" | "download" | "remind" | "void" | "dele
 
 export function NdaListTable({
   ndas,
-  busyId,
+  busyIds,
   dimmed,
   onAction,
 }: {
   ndas: NdaSummary[]
-  busyId: string | null
+  /** Rows with an action still running. */
+  busyIds: ReadonlySet<string>
   /** Set while a newer page of results is loading. */
   dimmed?: boolean
   onAction: (nda: NdaSummary, action: NdaListAction) => void
@@ -130,7 +131,7 @@ export function NdaListTable({
                 {nda.createdByName || "-"}
               </TableCell>
               <TableCell className="pr-4 text-right" onClick={(event) => event.stopPropagation()}>
-                <NdaRowActions nda={nda} busy={busyId === nda._id} onAction={onAction} />
+                <NdaRowActions nda={nda} busy={busyIds.has(nda._id)} onAction={onAction} />
               </TableCell>
             </TableRow>
           )

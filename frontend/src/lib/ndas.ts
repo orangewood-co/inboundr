@@ -128,6 +128,8 @@ export interface NdaEvent {
 }
 
 export interface NdaDetail extends Omit<NdaSummary, "signers"> {
+  /** Bumped by every draft write; echoed back on writes so the server can reject stale ones (409). */
+  revision: number
   createdByEmail: string
   message: string
   signingOrderEnabled: boolean
@@ -251,6 +253,8 @@ export interface UpdateNdaInput {
   fields?: NdaFieldInput[]
   templateId?: string
   templateData?: NdaTemplateData
+  /** The revision this edit is based on; a mismatch is rejected with 409. */
+  revision?: number
 }
 
 export type NdaDocumentVariant = "original" | "current" | "signed"
@@ -335,11 +339,27 @@ export const NDA_REMINDER_OPTIONS: Array<{ value: number | null; label: string }
 /* API client                                                           */
 /* ------------------------------------------------------------------ */
 
+/** The server answered with an error status. Network failures reject with a plain TypeError instead. */
+export class NdaApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = "NdaApiError"
+    this.status = status
+  }
+}
+
+/** HTTP status of a failed NDA API call, or null when no response arrived. */
+export function ndaErrorStatus(error: unknown): number | null {
+  return error instanceof NdaApiError ? error.status : null
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: "include", ...init })
   const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null
   if (!response.ok) {
-    throw new Error(body?.error ?? "Request failed")
+    throw new NdaApiError(body?.error ?? "Request failed", response.status)
   }
   return body as T
 }
@@ -356,7 +376,7 @@ async function requestBlob(url: string, init?: RequestInit): Promise<Blob> {
   const response = await fetch(url, { credentials: "include", ...init })
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: string } | null
-    throw new Error(body?.error ?? "Failed to load document")
+    throw new NdaApiError(body?.error ?? "Failed to load document", response.status)
   }
   return response.blob()
 }
@@ -398,8 +418,12 @@ export function restoreNda(id: string): Promise<{ success: boolean }> {
   return request(`${API_BASE}/${id}/restore`, json("POST"))
 }
 
-export function sendNda(id: string): Promise<{ nda: NdaDetail; delivery: NdaDeliveryResult }> {
-  return request(`${API_BASE}/${id}/send`, json("POST"))
+/** `revision` is the draft revision being sent; a mismatch is rejected with 409 and nothing is sent. */
+export function sendNda(
+  id: string,
+  revision?: number
+): Promise<{ nda: NdaDetail; delivery: NdaDeliveryResult }> {
+  return request(`${API_BASE}/${id}/send`, json("POST", { revision }))
 }
 
 /** Omit signerId to remind everyone who is currently waiting to sign. */

@@ -7,6 +7,12 @@ import { AlertCircleIcon, BadgeCheckIcon, MinusIcon, PlusIcon } from "lucide-rea
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
+import {
+  canvasPixelRatio,
+  readPdfPageSizes,
+  type PageSize,
+  type PdfDocument,
+} from "./nda-prepare-utils"
 import { plural, type NdaFieldOverlay } from "./nda-tracking-utils"
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
@@ -16,7 +22,17 @@ const DEFAULT_ZOOM_INDEX = 2
 const MAX_PAGE_WIDTH = 860
 const MIN_PAGE_WIDTH = 240
 const PAGE_GUTTER = 48
-const A4_ASPECT = 297 / 210
+const A4_SIZE: PageSize = { width: 595, height: 842 }
+/** Like the editor: only pages within a screen of the viewport get a canvas. */
+const RENDER_MARGIN = "100% 0px"
+
+function pageHeight(width: number, size: PageSize): number {
+  return Math.round((width * size.height) / size.width)
+}
+
+type LoadedPages =
+  | { url: string; status: "ready"; sizes: PageSize[] }
+  | { url: string; status: "error" }
 
 export interface NdaTrackingPdfProps {
   url: string
@@ -34,13 +50,14 @@ export default function NdaTrackingPdf({
   overlays,
   onRetry,
 }: NdaTrackingPdfProps) {
-  // Tagged with its URL so a newer copy never renders with the previous copy's page count.
-  const [loadedPages, setLoadedPages] = useState<{ url: string; count: number } | null>(null)
-  const [aspect, setAspect] = useState(A4_ASPECT)
+  // Tagged with its URL so a newer copy never renders with the previous copy's pages.
+  const [loaded, setLoaded] = useState<LoadedPages | null>(null)
   const [zoomIndex, setZoomIndex] = useState(DEFAULT_ZOOM_INDEX)
   const [containerWidth, setContainerWidth] = useState(0)
+  const [nearPages, setNearPages] = useState<ReadonlySet<number>>(() => new Set())
   const scrollRef = useRef<HTMLDivElement>(null)
   const certificateRef = useRef<HTMLDivElement>(null)
+  const pageObserver = useRef<IntersectionObserver | null>(null)
 
   useEffect(() => {
     const element = scrollRef.current
@@ -53,18 +70,53 @@ export default function NdaTrackingPdf({
     return () => observer.disconnect()
   }, [])
 
-  const handleLoadSuccess = useCallback(
-    (pdf: { numPages: number }) => setLoadedPages({ url, count: pdf.numPages }),
-    [url]
-  )
-
-  const handleFirstPage = useCallback((page: { originalWidth: number; originalHeight: number }) => {
-    if (page.originalWidth > 0 && page.originalHeight > 0) {
-      setAspect(page.originalHeight / page.originalWidth)
+  useEffect(() => {
+    const root = scrollRef.current
+    if (!root) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setNearPages((current) => {
+          let next: Set<number> | null = null
+          for (const entry of entries) {
+            const index = Number((entry.target as HTMLElement).dataset.pageIndex)
+            if (entry.isIntersecting === current.has(index)) continue
+            next ??= new Set(current)
+            if (entry.isIntersecting) next.add(index)
+            else next.delete(index)
+          }
+          return next ?? current
+        })
+      },
+      { root, rootMargin: RENDER_MARGIN }
+    )
+    pageObserver.current = observer
+    return () => {
+      observer.disconnect()
+      pageObserver.current = null
     }
   }, [])
 
-  const numPages = loadedPages?.url === url ? loadedPages.count : 0
+  const observePage = useCallback((element: HTMLDivElement | null) => {
+    const observer = pageObserver.current
+    if (!element || !observer) return
+    observer.observe(element)
+    return () => observer.unobserve(element)
+  }, [])
+
+  const handleLoadSuccess = useCallback(
+    (pdf: PdfDocument) => {
+      // Every page's size up front, so pages without a canvas still take their exact space.
+      readPdfPageSizes(pdf).then(
+        (sizes) => setLoaded({ url, status: "ready", sizes }),
+        () => setLoaded({ url, status: "error" })
+      )
+    },
+    [url]
+  )
+
+  const current = loaded?.url === url ? loaded : null
+  const sizes = current?.status === "ready" ? current.sizes : null
+  const numPages = sizes?.length ?? 0
   const fitWidth = Math.min(Math.max(containerWidth - PAGE_GUTTER, MIN_PAGE_WIDTH), MAX_PAGE_WIDTH)
   const pageWidth = Math.round(fitWidth * ZOOM_STEPS[zoomIndex])
 
@@ -72,8 +124,12 @@ export default function NdaTrackingPdf({
   const certificatePages = certificateStart === null ? 0 : numPages - certificateStart
   const agreementPages = certificateStart ?? numPages
 
+  // The previous copy's pages keep the scroll height stable while a newer copy loads.
   const placeholders = (
-    <PagePlaceholders count={Math.max(loadedPages?.count ?? 0, 1)} width={pageWidth} aspect={aspect} />
+    <PagePlaceholders
+      sizes={loaded?.status === "ready" && loaded.sizes.length > 0 ? loaded.sizes : [A4_SIZE]}
+      width={pageWidth}
+    />
   )
 
   return (
@@ -87,83 +143,94 @@ export default function NdaTrackingPdf({
             error={<PdfError onRetry={onRetry} />}
             className="flex min-w-fit flex-col items-center gap-6 px-6 pt-6 pb-20"
           >
-            {Array.from({ length: numPages }, (_, index) => {
-              const isCertificate = certificateStart !== null && index >= certificateStart
-              const pageOverlays = isCertificate ? [] : overlays.filter((overlay) => overlay.page === index)
-              return (
-                <Fragment key={index}>
-                  {index === certificateStart ? (
-                    <div
-                      ref={certificateRef}
-                      className="flex scroll-mt-6 flex-col items-center gap-2 pt-2"
-                      style={{ width: pageWidth }}
-                    >
-                      <div className="flex w-full items-center gap-3">
-                        <span className="h-px flex-1 bg-success/30" />
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-3 py-1 text-xs font-semibold text-success">
-                          <BadgeCheckIcon className="size-3.5" />
-                          Certificate of Completion
-                        </span>
-                        <span className="h-px flex-1 bg-success/30" />
-                      </div>
-                      <p className="max-w-md text-center text-xs text-muted-foreground">
-                        Added when the last party signed. It is not part of the agreement: it records who
-                        signed, when, from which IP address, and the document&apos;s fingerprint.
-                      </p>
-                    </div>
-                  ) : null}
-                  <figure className="flex flex-col items-center gap-2">
-                    <div
-                      className={cn(
-                        "relative overflow-hidden rounded-sm bg-white shadow-sm ring-1 ring-foreground/10",
-                        isCertificate && "ring-2 ring-success/50"
-                      )}
-                      style={{ width: pageWidth }}
-                    >
-                      <Page
-                        pageNumber={index + 1}
-                        width={pageWidth}
-                        onLoadSuccess={index === 0 ? handleFirstPage : undefined}
-                        loading={<PagePlaceholder width={pageWidth} aspect={aspect} />}
-                      />
-                      {pageOverlays.map((overlay) => (
-                        <div
-                          key={overlay.id}
-                          aria-hidden
-                          title={overlay.title}
-                          className="absolute flex items-start overflow-hidden rounded-[3px] border border-dashed"
-                          style={{
-                            left: `${overlay.x * 100}%`,
-                            top: `${overlay.y * 100}%`,
-                            width: `${overlay.width * 100}%`,
-                            height: `${overlay.height * 100}%`,
-                            borderColor: overlay.color,
-                            backgroundColor: `${overlay.color}1a`,
-                          }}
-                        >
-                          <span
-                            className="truncate px-1 text-[9px] leading-tight font-semibold"
-                            style={{ color: overlay.color }}
-                          >
-                            {overlay.label}
+            {current?.status === "error" ? (
+              <PdfError onRetry={onRetry} />
+            ) : !sizes ? (
+              placeholders
+            ) : (
+              sizes.map((size, index) => {
+                const height = pageHeight(pageWidth, size)
+                const isCertificate = certificateStart !== null && index >= certificateStart
+                const pageOverlays = isCertificate ? [] : overlays.filter((overlay) => overlay.page === index)
+                return (
+                  <Fragment key={index}>
+                    {index === certificateStart ? (
+                      <div
+                        ref={certificateRef}
+                        className="flex scroll-mt-6 flex-col items-center gap-2 pt-2"
+                        style={{ width: pageWidth }}
+                      >
+                        <div className="flex w-full items-center gap-3">
+                          <span className="h-px flex-1 bg-success/30" />
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-3 py-1 text-xs font-semibold text-success">
+                            <BadgeCheckIcon className="size-3.5" />
+                            Certificate of Completion
                           </span>
+                          <span className="h-px flex-1 bg-success/30" />
                         </div>
-                      ))}
-                    </div>
-                    <figcaption
-                      className={cn(
-                        "text-[11px] tabular-nums text-muted-foreground",
-                        isCertificate && "font-medium text-success"
-                      )}
-                    >
-                      {isCertificate && certificateStart !== null
-                        ? `Certificate page ${index - certificateStart + 1} of ${certificatePages}`
-                        : `Page ${index + 1} of ${agreementPages}`}
-                    </figcaption>
-                  </figure>
-                </Fragment>
-              )
-            })}
+                        <p className="max-w-md text-center text-xs text-muted-foreground">
+                          Added when the last party signed. It is not part of the agreement: it records who
+                          signed, when, from which IP address, and the document&apos;s fingerprint.
+                        </p>
+                      </div>
+                    ) : null}
+                    <figure className="flex flex-col items-center gap-2">
+                      <div
+                        ref={observePage}
+                        data-page-index={index}
+                        className={cn(
+                          "relative overflow-hidden rounded-sm bg-white shadow-sm ring-1 ring-foreground/10",
+                          isCertificate && "ring-2 ring-success/50"
+                        )}
+                        style={{ width: pageWidth, height }}
+                      >
+                        {nearPages.has(index) ? (
+                          <Page
+                            pageNumber={index + 1}
+                            width={pageWidth}
+                            devicePixelRatio={canvasPixelRatio(pageWidth, height)}
+                            loading={<PagePlaceholder width={pageWidth} height={height} />}
+                          />
+                        ) : null}
+                        {pageOverlays.map((overlay) => (
+                          <div
+                            key={overlay.id}
+                            aria-hidden
+                            title={overlay.title}
+                            className="absolute flex items-start overflow-hidden rounded-[3px] border border-dashed"
+                            style={{
+                              left: `${overlay.x * 100}%`,
+                              top: `${overlay.y * 100}%`,
+                              width: `${overlay.width * 100}%`,
+                              height: `${overlay.height * 100}%`,
+                              borderColor: overlay.color,
+                              backgroundColor: `${overlay.color}1a`,
+                            }}
+                          >
+                            <span
+                              className="truncate px-1 text-[9px] leading-tight font-semibold"
+                              style={{ color: overlay.color }}
+                            >
+                              {overlay.label}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <figcaption
+                        className={cn(
+                          "text-[11px] tabular-nums text-muted-foreground",
+                          isCertificate && "font-medium text-success"
+                        )}
+                      >
+                        {isCertificate && certificateStart !== null
+                          ? `Certificate page ${index - certificateStart + 1} of ${certificatePages}`
+                          : `Page ${index + 1} of ${agreementPages}`}
+                      </figcaption>
+                    </figure>
+                  </Fragment>
+                )
+              })
+            )}
           </Document>
         ) : null}
       </div>
@@ -224,22 +291,17 @@ export default function NdaTrackingPdf({
   )
 }
 
-function PagePlaceholder({ width, aspect }: { width: number; aspect: number }) {
-  return (
-    <div
-      className="animate-pulse bg-muted"
-      style={{ width, height: Math.round(width * aspect) }}
-    />
-  )
+function PagePlaceholder({ width, height }: { width: number; height: number }) {
+  return <div className="animate-pulse bg-muted" style={{ width, height }} />
 }
 
 /** Keeps the scroll height stable while a newer copy of the document loads. */
-function PagePlaceholders({ count, width, aspect }: { count: number; width: number; aspect: number }) {
+function PagePlaceholders({ sizes, width }: { sizes: PageSize[]; width: number }) {
   return (
     <div className="flex flex-col items-center gap-6">
-      {Array.from({ length: count }, (_, index) => (
+      {sizes.map((size, index) => (
         <div key={index} className="overflow-hidden rounded-sm ring-1 ring-foreground/10">
-          <PagePlaceholder width={width} aspect={aspect} />
+          <PagePlaceholder width={width} height={pageHeight(width, size)} />
         </div>
       ))}
     </div>

@@ -17,7 +17,7 @@ import { toast } from "sonner"
 import { NdaSignerDot } from "@/components/ndas/nda-badges"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import { createNda, NDA_MAX_PDF_BYTES, NDA_MAX_SIGNERS, uploadNdaPdf } from "@/lib/ndas"
+import { createNda, NDA_MAX_PDF_BYTES, NDA_MAX_SIGNERS, ndaErrorStatus, uploadNdaPdf } from "@/lib/ndas"
 import { cn } from "@/lib/utils"
 
 import {
@@ -26,6 +26,7 @@ import {
   NdaNewInput,
   NdaNewLinkedCustomer,
   NdaNewSection,
+  NdaUnsavedChangesDialog,
 } from "./nda-new-fields"
 import {
   defaultDelivery,
@@ -39,6 +40,7 @@ import {
   newSignerDraft,
   normalizeEmail,
   toSignerInputs,
+  useNdaLeaveGuard,
   validateDelivery,
   validateSigners,
   type NdaCustomerOption,
@@ -47,6 +49,22 @@ import {
 } from "./nda-new-utils"
 
 const MAX_MB = NDA_MAX_PDF_BYTES / 1024 / 1024
+
+/**
+ * A create request the server turned down because of the uploaded file: it
+ * is missing (an earlier attempt that may have gone through already used it
+ * up), unreadable or over a limit. Either way the PDF has to be chosen again.
+ */
+function isUploadRejection(error: unknown): boolean {
+  const status = ndaErrorStatus(error)
+  return (
+    status !== null &&
+    status >= 400 &&
+    status < 500 &&
+    error instanceof Error &&
+    /\b(pdf|upload(ed)?|file)\b/i.test(error.message)
+  )
+}
 
 type UploadState =
   | { status: "idle" }
@@ -78,6 +96,15 @@ export function NdaNewUploadForm({
   const [delivery, setDelivery] = useState<NdaDeliveryValues>(defaultDelivery)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
+
+  const dirty =
+    file !== null ||
+    title.trim() !== "" ||
+    counterpartyName.trim() !== "" ||
+    customer !== null ||
+    signers.some((signer) => !isBlankSigner(signer)) ||
+    JSON.stringify(delivery) !== JSON.stringify(defaultDelivery())
+  const leaveGuard = useNdaLeaveGuard(dirty)
 
   function clearErrors(ids: string[]) {
     setErrors((current) => {
@@ -256,9 +283,23 @@ export function NdaNewUploadForm({
         signingOrderEnabled: delivery.signingOrderEnabled,
       })
       toast.success("Draft created. Place the signature fields next.")
+      leaveGuard.allowLeave()
       void navigate({ to: "/ndas/$id", params: { id: nda._id } })
     } catch (err) {
-      toast.error(errorMessage(err, "Couldn't create the NDA"))
+      const message = errorMessage(err, "Couldn't create the NDA")
+      if (isUploadRejection(err)) {
+        // Forget this upload so the next attempt can't send it again.
+        uploadId.current += 1
+        uploadPromise.current = null
+        setFile(null)
+        setUpload({ status: "idle" })
+        setErrors((current) => ({ ...current, "upload-file": message }))
+        // After the file picker replaces the file row.
+        requestAnimationFrame(() => focusField("upload-file"))
+        toast.error("Choose the PDF again", { description: message })
+      } else {
+        toast.error(message)
+      }
       setSubmitting(false)
     }
   }
@@ -562,6 +603,13 @@ export function NdaNewUploadForm({
       </div>
 
       <NdaNewCustomerPicker open={customerPickerOpen} onOpenChange={setCustomerPickerOpen} onSelect={selectCustomer} />
+
+      <NdaUnsavedChangesDialog
+        open={leaveGuard.blocked}
+        description="The document and details you entered for this NDA haven't been saved and will be lost."
+        onStay={leaveGuard.stay}
+        onLeave={leaveGuard.leave}
+      />
     </form>
   )
 }

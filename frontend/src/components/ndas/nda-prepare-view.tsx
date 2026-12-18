@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react"
-import { useNavigate } from "@tanstack/react-router"
+import { useBlocker, useNavigate } from "@tanstack/react-router"
 import {
   CircleAlertIcon,
   CloudAlertIcon,
@@ -21,6 +21,7 @@ import {
 import { toast } from "sonner"
 
 import { NdaStatusBadge } from "@/components/ndas/nda-badges"
+import { NdaUnsavedChangesDialog } from "@/components/ndas/nda-new-fields"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -47,7 +48,6 @@ import {
   deleteNda,
   ndaSignerColor,
   sendNda,
-  updateNda,
   type NdaField,
   type NdaFieldType,
 } from "@/lib/ndas"
@@ -115,14 +115,21 @@ function focusField(id: string, scroll: "center" | "none" = "none") {
  * The "prepare and send" editor for a draft NDA: manage signers, place
  * signature fields on the PDF, then send. Signers and fields live in local
  * state and autosave through a serialized queue; server responses never
- * overwrite them, so nothing the user is doing gets clobbered.
+ * overwrite them, so nothing the user is doing gets clobbered. If the draft
+ * changed elsewhere the server refuses the save (409) and the editor is
+ * rebuilt from the server's copy.
  */
-export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
+export function NdaPrepareView({
+  nda,
+  onNdaChange,
+  reload,
+  reset,
+}: NdaViewProps) {
   const navigate = useNavigate()
   const { data: session } = useSession()
-  const { queue, state: saveState } = useNdaSaveQueue(nda._id, onNdaChange)
 
   const [title, setTitle] = useState(nda.title)
+  const { queue, state: saveState } = useNdaSaveQueue(nda, title, onNdaChange)
   const [signers, setSigners] = useState<DraftSigner[]>(() =>
     toDraftSigners(nda.signers)
   )
@@ -139,6 +146,10 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
   const [leaving, setLeaving] = useState(false)
 
   const editableSigners = nda.source === "upload"
+  // The server counted pages with a different PDF library than the viewer and
+  // rejects fields past its own count, which is the one that matters.
+  const fieldPageLimit =
+    nda.document.pageCount || nda.pageCount || Number.POSITIVE_INFINITY
   const activeIndex = signers.findIndex(
     (signer) => signer.id === activeSignerId
   )
@@ -204,6 +215,10 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
       toast.error(`An NDA can have at most ${NDA_MAX_FIELDS} fields.`)
       return null
     }
+    if (page >= fieldPageLimit) {
+      toast.error(`Fields can't be placed on page ${page + 1}.`)
+      return null
+    }
     const field = createField(type, activeSigner.id, page, centerX, centerY)
     setFields((current) => [...current, field])
     setSelectedFieldId(field.id)
@@ -214,7 +229,11 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
   function quickPlaceField(type: NdaFieldType) {
     const point = visiblePageCenter()
     if (!point) {
-      toast.error("Wait for the document to load, then try again.")
+      toast.error(
+        pageSizes
+          ? "Scroll to a page that can hold fields, then try again."
+          : "Wait for the document to load, then try again."
+      )
       return
     }
     const field = placeField(type, point.page, point.x, point.y)
@@ -430,6 +449,67 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
     queue.flush().catch(() => undefined)
   }
 
+  /** After the server refused an edit: drop local changes and start over from its copy. */
+  function reloadDraft() {
+    queue.discard()
+    void reset()
+  }
+
+  // A save or send found the draft changed elsewhere, sent, or deleted. The
+  // queue has already dropped unsent edits; rebuild from the server's copy
+  // (or leave) and say what happened.
+  const handleQueueStopped = useEffectEvent(
+    async (status: "conflict" | "gone") => {
+      const sending = sendOpen
+      if (status === "gone") {
+        toast.error("This draft no longer exists", {
+          description: sending
+            ? "It was deleted in another tab or by someone else, so it wasn't sent."
+            : "It was deleted in another tab or by someone else, so your latest edits couldn't be saved.",
+        })
+        void navigate({ to: "/ndas" })
+        return
+      }
+      const lostEdits = queue.dropped
+      const fresh = await reset()
+      if (!fresh) {
+        toast.error("This NDA was changed elsewhere", {
+          description: lostEdits
+            ? "Your unsaved edits were discarded, and the latest version couldn't be loaded."
+            : "The latest version couldn't be loaded.",
+        })
+      } else if (fresh.status !== "draft") {
+        toast.warning("This NDA has already been sent", {
+          description: lostEdits
+            ? "It was sent from another tab or by someone else, so your unsaved edits were discarded."
+            : "It was sent from another tab or by someone else, so it can't be edited anymore.",
+          duration: 20_000,
+        })
+      } else {
+        toast.warning("This draft was changed elsewhere", {
+          description: sending
+            ? `It was edited in another tab or by someone else, so it wasn't sent${lostEdits ? " and your unsaved edits were discarded" : ""}. The latest version is now loaded. Review it, then send it again.`
+            : "It was edited in another tab or by someone else. The latest version is now loaded, and your unsaved edits were discarded.",
+          duration: 20_000,
+        })
+      }
+    }
+  )
+
+  useEffect(() => {
+    const status = saveState.status
+    if (status === "conflict" || status === "gone")
+      void handleQueueStopped(status)
+  }, [saveState.status])
+
+  // Edits that failed to save would be lost by leaving; reload and tab close
+  // are covered by the queue's own beforeunload prompt.
+  const leaveBlocker = useBlocker({
+    shouldBlockFn: () => queue.hasFailedChanges,
+    enableBeforeUnload: false,
+    withResolver: true,
+  })
+
   function revealIssue(issue: SendIssue) {
     const wide = window.matchMedia(WIDE_LAYOUT_QUERY).matches
     if (!wide) setPanelOpen(true)
@@ -497,13 +577,15 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
       )
     }
 
-    const updated = await updateNda(nda._id, settings)
-    onNdaChange(updated)
+    // Saves the delivery settings at the revision the editor's copy is based on.
+    await queue.write(settings)
 
     let result: Awaited<ReturnType<typeof sendNda>>
     try {
-      result = await sendNda(nda._id)
+      result = await sendNda(nda._id, queue.revision)
     } catch (error) {
+      // 409/404: the queue stops and the editor reloads (or leaves) on its own.
+      if (queue.stopOn(error)) throw error
       // If the request died after the server sent it, this moves the page to tracking.
       void reload()
       throw error
@@ -658,7 +740,11 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
             <span className="font-mono">{nda.reference}</span>
             <NdaStatusBadge status="draft" />
-            <SaveIndicator state={saveState} onRetry={retrySave} />
+            <SaveIndicator
+              state={saveState}
+              onRetry={retrySave}
+              onReload={reloadDraft}
+            />
           </div>
         </div>
 
@@ -711,6 +797,7 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
         <div className="relative flex min-w-0 flex-1 flex-col">
           <NdaPrepareCanvas
             ndaId={nda._id}
+            fieldPageLimit={fieldPageLimit}
             fields={fields}
             signerColors={signerColors}
             signerNames={signerNames}
@@ -829,9 +916,20 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
         open={sendOpen}
         onOpenChange={setSendOpen}
         nda={nda}
+        title={title}
         signers={signers}
         fieldCounts={fieldCounts}
         onSend={handleSend}
+      />
+
+      <NdaUnsavedChangesDialog
+        open={leaveBlocker.status === "blocked"}
+        description={`Your latest edits to “${title}” couldn't be saved. If you leave now, they'll be lost.`}
+        onStay={() => leaveBlocker.reset?.()}
+        onLeave={() => {
+          queue.discard()
+          leaveBlocker.proceed?.()
+        }}
       />
 
       <Dialog
@@ -872,13 +970,15 @@ export function NdaPrepareView({ nda, onNdaChange, reload }: NdaViewProps) {
 function SaveIndicator({
   state,
   onRetry,
+  onReload,
 }: {
   state: NdaSaveState
   onRetry: () => void
+  onReload: () => void
 }) {
   return (
     <span aria-live="polite" className="flex min-w-0 items-center gap-1.5">
-      {state.status === "error" ? (
+      {state.status === "error" || state.status === "rejected" ? (
         <>
           <CloudAlertIcon className="size-3.5 shrink-0 text-destructive" />
           <span
@@ -887,13 +987,19 @@ function SaveIndicator({
           >
             Not saved{state.error ? `: ${state.error}` : ""}
           </span>
+          {/* Content the server refused can't be retried as is; start over from its copy. */}
           <button
             type="button"
             className="shrink-0 rounded-sm font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={onRetry}
+            onClick={state.status === "rejected" ? onReload : onRetry}
           >
-            Retry
+            {state.status === "rejected" ? "Reload Draft" : "Retry"}
           </button>
+        </>
+      ) : state.status === "conflict" || state.status === "gone" ? (
+        <>
+          <Spinner className="size-3 shrink-0" />
+          Reloading...
         </>
       ) : state.status === "saved" ? (
         <>

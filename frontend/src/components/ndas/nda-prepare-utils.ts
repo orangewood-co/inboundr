@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react"
+import type { DocumentProps } from "react-pdf"
 import {
   BriefcaseBusinessIcon,
   Building2Icon,
@@ -165,6 +166,34 @@ export function boxStyle(box: FieldBox): CSSProperties {
 export function withAlpha(hex: string, alpha: number): string {
   const channel = Math.round(clamp(alpha, 0, 1) * 255)
   return `${hex}${channel.toString(16).padStart(2, "0")}`
+}
+
+/* ------------------------------------------------------------------ */
+/* PDF rendering (editor and tracking viewer)                           */
+/* ------------------------------------------------------------------ */
+
+export type PdfDocument = Parameters<NonNullable<DocumentProps["onLoadSuccess"]>>[0]
+
+/** Keeps a single page canvas under the ~16.7M pixel limit some browsers enforce. */
+export const MAX_CANVAS_PIXELS = 16_000_000
+
+/** Every page's size, read up front so unrendered pages can hold their place. */
+export function readPdfPageSizes(pdf: PdfDocument): Promise<PageSize[]> {
+  return Promise.all(
+    Array.from({ length: pdf.numPages }, (_, index) =>
+      pdf.getPage(index + 1).then((page) => {
+        const view = page.getViewport({ scale: 1 })
+        return { width: view.width, height: view.height }
+      })
+    )
+  )
+}
+
+/** Device pixel ratio for a page canvas of this CSS size, capped at MAX_CANVAS_PIXELS. */
+export function canvasPixelRatio(width: number, height: number): number {
+  const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1
+  if (width <= 0 || height <= 0) return ratio
+  return Math.min(ratio, Math.sqrt(MAX_CANVAS_PIXELS / (width * height)))
 }
 
 /* ------------------------------------------------------------------ */

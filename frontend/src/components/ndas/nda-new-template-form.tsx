@@ -13,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner"
 import {
   createNda,
   NDA_KIND_LABELS,
+  ndaErrorStatus,
   previewNdaTemplate,
   updateNda,
   type NdaParty,
@@ -29,6 +30,7 @@ import {
   NdaNewLinkedCustomer,
   NdaNewSection,
   NdaNewTextarea,
+  NdaUnsavedChangesDialog,
 } from "./nda-new-fields"
 import { NdaNewPreview } from "./nda-new-preview"
 import {
@@ -40,6 +42,7 @@ import {
   TEMPLATE_FIELD_ORDER,
   toPreviewTemplateData,
   toTemplateData,
+  useNdaLeaveGuard,
   validateTemplateForm,
   type NdaCustomerOption,
   type NdaDeliveryValues,
@@ -51,7 +54,15 @@ const PREVIEW_DEBOUNCE_MS = 600
 
 type Props =
   | { mode: "create"; initialValues: NdaTemplateFormValues }
-  | { mode: "edit"; ndaId: string; initialValues: NdaTemplateFormValues }
+  | {
+      mode: "edit"
+      ndaId: string
+      /** The draft revision the form was filled from; saving sends it so edits made elsewhere aren't overwritten. */
+      revision: number
+      initialValues: NdaTemplateFormValues
+      /** The draft changed elsewhere or was sent (409); the page reloads it and remounts the form. */
+      onConflict: () => void
+    }
 
 export function NdaNewTemplateForm(props: Props) {
   const { mode, initialValues } = props
@@ -61,9 +72,13 @@ export function NdaNewTemplateForm(props: Props) {
   const templates = useMemo(() => templatesQuery.data?.templates ?? [], [templatesQuery.data])
 
   const [values, setValues] = useState<NdaTemplateFormValues>(initialValues)
+  const [baseline] = useState(() => JSON.stringify(initialValues))
+  // Kept from mount like the values: a background refetch must not move the base of these edits.
+  const [baseRevision] = useState(() => (props.mode === "edit" ? props.revision : undefined))
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false)
+  const leaveGuard = useNdaLeaveGuard(JSON.stringify(values) !== baseline)
 
   // A new NDA defaults to the first template; an edited one must keep (or replace) its own.
   const selectedTemplate: NdaTemplate | undefined = values.templateId
@@ -185,15 +200,17 @@ export function NdaNewTemplateForm(props: Props) {
 
     setSubmitting(true)
     try {
-      if (ndaId) {
-        await updateNda(ndaId, {
+      if (props.mode === "edit") {
+        await updateNda(props.ndaId, {
           ...shared,
           templateId: selectedTemplate.id,
           templateData,
           title: values.title.trim() || defaultTemplateTitle(selectedTemplate.kind, templateData.partyB.name),
+          revision: baseRevision,
         })
         toast.success("NDA details saved")
-        void navigate({ to: "/ndas/$id", params: { id: ndaId } })
+        leaveGuard.allowLeave()
+        void navigate({ to: "/ndas/$id", params: { id: props.ndaId } })
       } else {
         const nda = await createNda({
           source: "template",
@@ -203,9 +220,24 @@ export function NdaNewTemplateForm(props: Props) {
           title: values.title.trim() || undefined,
         })
         toast.success("Draft created. Review the fields, then send it.")
+        leaveGuard.allowLeave()
         void navigate({ to: "/ndas/$id", params: { id: nda._id } })
       }
     } catch (err) {
+      const status = ndaErrorStatus(err)
+      if (props.mode === "edit" && status === 409) {
+        setSubmitting(false)
+        props.onConflict()
+        return
+      }
+      if (props.mode === "edit" && status === 404) {
+        toast.error("This draft no longer exists", {
+          description: "It was deleted in another tab or by someone else, so your changes couldn't be saved.",
+        })
+        leaveGuard.allowLeave()
+        void navigate({ to: "/ndas" })
+        return
+      }
       toast.error(errorMessage(err, ndaId ? "Couldn't save the NDA" : "Couldn't create the NDA"))
       setSubmitting(false)
     }
@@ -484,6 +516,17 @@ export function NdaNewTemplateForm(props: Props) {
       </div>
 
       <NdaNewCustomerPicker open={customerPickerOpen} onOpenChange={setCustomerPickerOpen} onSelect={selectCustomer} />
+
+      <NdaUnsavedChangesDialog
+        open={leaveGuard.blocked}
+        description={
+          mode === "edit"
+            ? "Your changes to this NDA's details haven't been saved and will be lost."
+            : "The details you entered for this NDA haven't been saved and will be lost."
+        }
+        onStay={leaveGuard.stay}
+        onLeave={leaveGuard.leave}
+      />
     </form>
   )
 }

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,7 +11,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type UIEvent,
 } from "react"
-import { Document, Page, pdfjs, type DocumentProps } from "react-pdf"
+import { Document, Page, pdfjs } from "react-pdf"
 import "react-pdf/dist/Page/AnnotationLayer.css"
 import "react-pdf/dist/Page/TextLayer.css"
 import {
@@ -36,18 +37,19 @@ import { NdaFieldBox, NdaFieldGhost } from "./nda-field-box"
 import {
   NDA_FIELD_SELECTOR,
   RESIZE_CURSORS,
+  canvasPixelRatio,
   clamp,
   pageAtPoint,
   placementBox,
+  readPdfPageSizes,
   resizeBox,
   type FieldBox,
   type PageSize,
+  type PdfDocument,
   type ResizeHandle,
 } from "./nda-prepare-utils"
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
-
-type PdfDocument = Parameters<NonNullable<DocumentProps["onLoadSuccess"]>>[0]
 
 /** Page width (px) shown as 100%: US Letter at 96 dpi. */
 const BASE_PAGE_WIDTH = 816
@@ -56,8 +58,6 @@ const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5]
 const PAGE_GAP = 24
 const CANVAS_PADDING = 24
 const MIN_PAGE_WIDTH = 240
-/** Keeps a single page canvas under the ~16.7M pixel limit some browsers enforce. */
-const MAX_CANVAS_PIXELS = 16_000_000
 const DRAG_THRESHOLD_PX = 3
 const AUTOSCROLL_ZONE_PX = 48
 const AUTOSCROLL_MAX_SPEED = 22
@@ -212,6 +212,11 @@ function captureAnchor(
 
 export interface NdaPrepareCanvasProps {
   ndaId: string
+  /**
+   * Pages the server counted (pdf-lib). pdf.js can see more on an unusual
+   * PDF; those pages are shown but take no fields.
+   */
+  fieldPageLimit: number
   fields: NdaField[]
   signerColors: ReadonlyMap<string, string>
   signerNames: ReadonlyMap<string, string>
@@ -234,6 +239,7 @@ export interface NdaPrepareCanvasProps {
 
 export function NdaPrepareCanvas({
   ndaId,
+  fieldPageLimit,
   fields,
   signerColors,
   signerNames,
@@ -362,19 +368,10 @@ export function NdaPrepareCanvas({
     }
   }
   const pageCount = pageSizes?.length ?? 0
-  const devicePixelRatio =
-    typeof window === "undefined" ? 1 : window.devicePixelRatio || 1
 
   const handleLoadSuccess = useCallback(
     (pdf: PdfDocument) => {
-      Promise.all(
-        Array.from({ length: pdf.numPages }, (_, index) =>
-          pdf.getPage(index + 1).then((page) => {
-            const view = page.getViewport({ scale: 1 })
-            return { width: view.width, height: view.height }
-          })
-        )
-      ).then(
+      readPdfPageSizes(pdf).then(
         (sizes) => {
           setPageSizes(sizes)
           onPagesReady(sizes)
@@ -500,6 +497,27 @@ export function NdaPrepareCanvas({
     setDrag(null)
   }
 
+  // A drag whose pointerup never arrives (the window lost focus mid-drag)
+  // must not follow the cursor until the next click commits it.
+  const cancelDrag = useEffectEvent(() => finishDrag(false))
+  const cancelDragOnEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !sessionRef.current) return
+    // Handled here so the editor's own Escape (deselect) doesn't also run.
+    event.preventDefault()
+    finishDrag(false)
+  })
+
+  useEffect(() => {
+    const onBlur = () => cancelDrag()
+    const onKeyDown = (event: KeyboardEvent) => cancelDragOnEscape(event)
+    window.addEventListener("blur", onBlur)
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => {
+      window.removeEventListener("blur", onBlur)
+      window.removeEventListener("keydown", onKeyDown, true)
+    }
+  }, [])
+
   const startSession = useCallback(
     (
       pointerId: number,
@@ -577,6 +595,11 @@ export function NdaPrepareCanvas({
     const session = sessionRef.current
     if (session) {
       if (event.pointerId !== session.pointerId) return
+      if (event.pointerType !== "touch" && event.buttons === 0) {
+        // The button was released somewhere we never heard about.
+        finishDrag(false)
+        return
+      }
       applyDrag(event.clientX, event.clientY)
       if (session.started) updateAutoScroll(event.clientY)
       return
@@ -726,6 +749,11 @@ export function NdaPrepareCanvas({
         )}
         style={drag ? { cursor: drag.cursor } : undefined}
         onScroll={handleScroll}
+        onPointerDownCapture={(event) => {
+          // The same pointer can't go down twice: the old drag lost its pointerup.
+          if (event.pointerId === sessionRef.current?.pointerId)
+            finishDrag(false)
+        }}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={(event) =>
@@ -777,10 +805,8 @@ export function NdaPrepareCanvas({
                       entry.top + entry.height >= renderTop &&
                       entry.top <= renderBottom
                     }
-                    devicePixelRatio={Math.min(
-                      devicePixelRatio,
-                      Math.sqrt(MAX_CANVAS_PIXELS / (pageWidth * entry.height))
-                    )}
+                    devicePixelRatio={canvasPixelRatio(pageWidth, entry.height)}
+                    locked={index >= fieldPageLimit}
                     fields={pageFields}
                     preview={preview}
                     draggingId={drag?.field.id ?? null}
@@ -863,6 +889,8 @@ interface PageSlotProps {
   height: number
   renderCanvas: boolean
   devicePixelRatio: number
+  /** Past the server's page count: shown, but fields can't be placed or dragged here. */
+  locked: boolean
   fields: NdaField[] | undefined
   /** The field being dragged, when it currently sits on this page. */
   preview: NdaField | null
@@ -902,6 +930,7 @@ const PageSlot = memo(function PageSlot({
   height,
   renderCanvas,
   devicePixelRatio,
+  locked,
   fields,
   preview,
   draggingId,
@@ -950,18 +979,21 @@ const PageSlot = memo(function PageSlot({
     preview !== null &&
     (fields?.some((field) => field.id === preview.id) ?? false)
 
+  // A locked page is left out of the page registry and the data-nda-page
+  // lookups, so clicks, palette drops and drags never target it.
   return (
     <div
-      ref={register}
-      data-nda-page={index}
+      ref={locked ? undefined : register}
+      data-nda-page={locked ? undefined : index}
+      data-nda-page-locked={locked ? index : undefined}
       aria-label={`Page ${index + 1}`}
       role="group"
       className={cn(
         "relative shrink-0 bg-white shadow-sm ring-1 ring-black/10",
-        placing && "cursor-crosshair"
+        placing && (locked ? "cursor-not-allowed" : "cursor-crosshair")
       )}
       style={{ width, height }}
-      onClick={(event) => onPageClick(index, event)}
+      onClick={locked ? undefined : (event) => onPageClick(index, event)}
     >
       {renderCanvas ? (
         <Page
@@ -998,6 +1030,14 @@ const PageSlot = memo(function PageSlot({
           />
         ) : null}
       </div>
+
+      {locked ? (
+        <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
+          <span className="rounded-full border bg-popover px-2.5 py-1 text-xs text-muted-foreground shadow-sm">
+            Fields can&apos;t be placed on this page
+          </span>
+        </div>
+      ) : null}
 
       <span className="pointer-events-none absolute top-full right-0 mt-1 text-[11px] text-muted-foreground tabular-nums">
         {index + 1}

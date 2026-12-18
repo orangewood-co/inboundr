@@ -2,6 +2,7 @@ import { useState, type ComponentType, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useSearch } from "@tanstack/react-router"
 import { CheckIcon, FileLockIcon, FileTextIcon, UploadIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { AppLayout } from "@/components/app-layout"
 import { EmptyState, ErrorState } from "@/components/list-states"
@@ -153,6 +154,29 @@ function EditNdaDetails({ ndaId }: { ndaId: string }) {
     retry: false,
   })
   const nda = ndaQuery.data
+  // Bumped to rebuild the form from a reloaded copy after a save conflict.
+  const [formKey, setFormKey] = useState(0)
+  const { refetch } = ndaQuery
+
+  async function handleConflict() {
+    const { data, isError } = await refetch()
+    setFormKey((key) => key + 1)
+    if (isError || !data) {
+      toast.error("Your changes weren't saved", {
+        description:
+          "This NDA was changed or sent in another tab or by someone else, and the latest version couldn't be loaded.",
+      })
+    } else if (data.status !== "draft") {
+      toast.error("This NDA has already been sent", {
+        description: "It was sent from another tab or by someone else, so your changes to its details weren't saved.",
+      })
+    } else {
+      toast.error("This draft was changed elsewhere", {
+        description:
+          "It was edited in another tab or by someone else, so your changes weren't saved. The form now shows the latest details.",
+      })
+    }
+  }
 
   const breadcrumbs = [
     { label: "NDAs", href: "/ndas" },
@@ -203,7 +227,16 @@ function EditNdaDetails({ ndaId }: { ndaId: string }) {
       />
     )
   } else {
-    content = <NdaNewTemplateForm mode="edit" ndaId={nda._id} initialValues={templateFormValuesFromNda(nda)} />
+    content = (
+      <NdaNewTemplateForm
+        key={formKey}
+        mode="edit"
+        ndaId={nda._id}
+        revision={nda.revision}
+        initialValues={templateFormValuesFromNda(nda)}
+        onConflict={() => void handleConflict()}
+      />
+    )
   }
 
   return (

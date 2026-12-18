@@ -15,11 +15,15 @@ import { getNda, type NdaDetail } from "@/lib/ndas"
 /**
  * Contract for the two NDA workspaces. `onNdaChange` replaces the page's copy
  * with a fresher one returned by the API; `reload` refetches from scratch.
+ * `reset` drops the page's copy, so the view unmounts and comes back built
+ * from the server's latest (or the page shows the load error); it resolves
+ * with that copy, or null if it couldn't be loaded.
  */
 export interface NdaViewProps {
   nda: NdaDetail
   onNdaChange: (nda: NdaDetail) => void
   reload: () => Promise<void>
+  reset: () => Promise<NdaDetail | null>
 }
 
 export default function NdaDetailPage() {
@@ -48,10 +52,20 @@ export default function NdaDetailPage() {
 
   const setNda = useCallback(
     (next: NdaDetail) => {
-      queryClient.setQueryData(["ndas", "detail", id], next)
+      const key = ["ndas", "detail", id]
+      // A refresh still in flight was read before this change and would put
+      // older data back when it lands. Cancelling reverts it synchronously.
+      void queryClient.cancelQueries({ queryKey: key, exact: true })
+      queryClient.setQueryData(key, next)
     },
     [queryClient, id]
   )
+
+  const reset = useCallback(async () => {
+    const key = ["ndas", "detail", id]
+    await queryClient.resetQueries({ queryKey: key, exact: true })
+    return queryClient.getQueryData<NdaDetail>(key) ?? null
+  }, [queryClient, id])
 
   const breadcrumbs = [{ label: "NDAs", href: "/ndas" }, { label: nda?.title ?? "NDA" }]
 
@@ -81,9 +95,9 @@ export default function NdaDetailPage() {
         </main>
       ) : nda.status === "draft" ? (
         // Drafts open in the editor: place fields, then send.
-        <NdaPrepareView key={nda._id} nda={nda} onNdaChange={setNda} reload={reload} />
+        <NdaPrepareView key={nda._id} nda={nda} onNdaChange={setNda} reload={reload} reset={reset} />
       ) : (
-        <NdaTrackingView key={nda._id} nda={nda} onNdaChange={setNda} reload={reload} />
+        <NdaTrackingView key={nda._id} nda={nda} onNdaChange={setNda} reload={reload} reset={reset} />
       )}
     </AppLayout>
   )

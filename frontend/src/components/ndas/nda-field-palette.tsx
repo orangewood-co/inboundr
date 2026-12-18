@@ -1,5 +1,7 @@
 import {
   createElement,
+  useEffect,
+  useEffectEvent,
   useId,
   useRef,
   useState,
@@ -129,6 +131,7 @@ export function NdaFieldPalette({
       event.pointerType === "touch"
     )
       return
+    suppressClickUntil.current = 0
     dragRef.current = {
       type,
       pointerId: event.pointerId,
@@ -142,6 +145,11 @@ export function NdaFieldPalette({
   function handlePointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
+    if (event.buttons === 0) {
+      // The button was released somewhere we never heard about.
+      cancelDrag()
+      return
+    }
     if (!drag.dragging) {
       if (
         Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <
@@ -169,15 +177,36 @@ export function NdaFieldPalette({
     setGhost(null)
   }
 
+  const cancelDragOnBlur = useEffectEvent(() => cancelDrag())
+  const cancelDragOnEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !dragRef.current) return
+    // Handled here so the editor's own Escape doesn't also run, and the
+    // click that follows the button's release doesn't arm placing.
+    event.preventDefault()
+    suppressClickUntil.current = Number.POSITIVE_INFINITY
+    cancelDrag()
+  })
+
+  useEffect(() => {
+    const onBlur = () => cancelDragOnBlur()
+    const onKeyDown = (event: KeyboardEvent) => cancelDragOnEscape(event)
+    window.addEventListener("blur", onBlur)
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => {
+      window.removeEventListener("blur", onBlur)
+      window.removeEventListener("keydown", onKeyDown, true)
+    }
+  }, [])
+
   function handleClick(
     type: NdaFieldType,
     event: ReactMouseEvent<HTMLButtonElement>
   ) {
-    if (event.timeStamp < suppressClickUntil.current) return
     if (event.detail === 0) {
       onQuickPlace(type)
       return
     }
+    if (event.timeStamp < suppressClickUntil.current) return
     onArm(placingType === type ? null : type)
   }
 

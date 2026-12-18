@@ -4,6 +4,14 @@ import { CalendarXIcon, UsersIcon, XIcon } from "lucide-react"
 import { DatePicker } from "@/components/date-picker"
 import { SearchablePickerDialog } from "@/components/searchable-picker-dialog"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -16,6 +24,7 @@ import {
   fetchNdaCustomers,
   reminderToSelectValue,
   selectValueToReminder,
+  spokenDate,
   type NdaCustomerOption,
   type NdaDeliveryValues,
 } from "./nda-new-utils"
@@ -203,7 +212,8 @@ export function NdaNewDateField({
             value={value}
             onChange={onValueChange}
             placeholder={placeholder}
-            aria-label={label}
+            // The button's own text (the date) is replaced by this name, so it has to carry the value too.
+            aria-label={`${label}, ${spokenDate(value) ?? (placeholder ?? "not set").toLowerCase()}`}
             className={cn(error && "border-destructive ring-3 ring-destructive/20")}
           />
         </div>
@@ -325,6 +335,43 @@ export function NdaNewCustomerPicker({
       })}
       onSelect={onSelect}
     />
+  )
+}
+
+/** Confirms leaving a page whose edits would be lost; pairs with useNdaLeaveGuard or useBlocker. */
+export function NdaUnsavedChangesDialog({
+  open,
+  description,
+  onStay,
+  onLeave,
+}: {
+  open: boolean
+  description: ReactNode
+  onStay: () => void
+  onLeave: () => void
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onStay()
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Discard Unsaved Changes?</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onStay}>
+            Keep Editing
+          </Button>
+          <Button variant="destructive" onClick={onLeave}>
+            Discard Changes
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
