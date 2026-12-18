@@ -40,6 +40,8 @@ export function sanitizeWikiHtml(html: string): string {
         "data-record-type", "data-record-id",
         // Uploaded file attachments (storage key, resolved to a signed URL on click)
         "data-key", "data-size", "data-content-type",
+        // Inline comment anchors (thread ids)
+        "data-comment-id",
       ],
       ul: ["data-type"],
       li: ["data-type", "data-checked"],
@@ -54,6 +56,7 @@ export function sanitizeWikiHtml(html: string): string {
     },
     allowedClasses: {
       details: ["is-open"],
+      span: ["wiki-comment"],
       // Code block language hint, e.g. "language-ts".
       code: [/^language-[\w-]+$/],
       pre: [/^language-[\w-]+$/],

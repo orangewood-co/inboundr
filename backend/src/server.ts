@@ -3,6 +3,7 @@ import app, { initializeServices } from "./app";
 import { renderASCIILogo } from "./lib/branding";
 import { attachNotificationWebSocketServer } from "./services/notification-ws.service";
 import { attachSupportWebSocketServer } from "./services/support-ws.service";
+import { attachWikiCollabServer } from "./services/wiki-collab.service";
 
 renderASCIILogo();
 console.log("Logs: ");
@@ -18,6 +19,7 @@ async function start(): Promise<void> {
   });
   attachSupportWebSocketServer(server);
   attachNotificationWebSocketServer(server);
+  attachWikiCollabServer(server);
 }
 
 start().catch((err) => {

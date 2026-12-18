@@ -8,6 +8,7 @@ import {
   LayersIcon,
   LockIcon,
   PlusIcon,
+  ShieldAlertIcon,
   StarIcon,
   Trash2Icon,
   UsersIcon,
@@ -19,9 +20,11 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
+  allNavigationPages,
   deleteWikiTemplate,
   wikiKeys,
   wikiPageTitle,
+  wikiReviewQueryOptions,
   wikiTemplatesQueryOptions,
   type WikiPageSummary,
   type WikiSpace,
@@ -143,6 +146,49 @@ function SpaceCard({ space, pages }: { space: WikiSpace; pages: WikiPageSummary[
   )
 }
 
+/** Verified pages the user owns (or whose space they run) that expired or expire soon. */
+function NeedsReview({ spacesById }: { spacesById: Map<string, WikiSpace> }) {
+  const reviewQuery = useQuery(wikiReviewQueryOptions)
+  const pages = reviewQuery.data?.pages ?? []
+  if (pages.length === 0) return null
+
+  return (
+    <section>
+      <SectionTitle icon={ShieldAlertIcon}>Needs Review</SectionTitle>
+      <div className="divide-y rounded-xl border bg-card">
+        {pages.map((page) => {
+          const expiresAt = page.verification?.expiresAt
+          const expired = page.verification?.state === "expired"
+          const space = spacesById.get(page.spaceId)
+          return (
+            <Link
+              key={page.id}
+              to="/wiki/$pageId"
+              params={{ pageId: page.id }}
+              className="flex min-w-0 items-center gap-3 px-4 py-2.5 text-sm transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-muted/40"
+            >
+              <span className="w-5 shrink-0 text-center">
+                {page.icon ?? <FileTextIcon className="mx-auto size-4 text-muted-foreground" />}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{wikiPageTitle(page)}</span>
+              {space && <span className="hidden truncate text-xs text-muted-foreground sm:block">{space.name}</span>}
+              <span
+                className={
+                  expired
+                    ? "shrink-0 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400"
+                    : "shrink-0 text-xs text-muted-foreground"
+                }
+              >
+                {expiresAt ? (expired ? `Expired ${edited(expiresAt)}` : `Expires ${edited(expiresAt)}`) : ""}
+              </span>
+            </Link>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 function TemplateGallery() {
   const shell = useWikiShell()
   const queryClient = useQueryClient()
@@ -209,8 +255,8 @@ function WikiHomeContent() {
   const navigation = shell.navigation
 
   const pagesById = useMemo(
-    () => new Map((navigation?.pages ?? []).map((page) => [page.id, page])),
-    [navigation?.pages]
+    () => new Map(allNavigationPages(navigation).map((page) => [page.id, page])),
+    [navigation]
   )
   const spacesById = useMemo(
     () => new Map((navigation?.spaces ?? []).map((space) => [space.id, space])),
@@ -281,6 +327,8 @@ function WikiHomeContent() {
           </p>
         </div>
       )}
+
+      <NeedsReview spacesById={spacesById} />
 
       {recents.length > 0 && (
         <section>

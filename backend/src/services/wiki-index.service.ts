@@ -228,10 +228,13 @@ export type WikiKnowledgeMatch = {
 export async function searchWikiKnowledge(input: {
   organizationId: string;
   spaceIds: string[];
+  /** Pages shared with the user outside those spaces. */
+  pageIds?: string[];
   query: string;
   limit?: number;
 }): Promise<WikiKnowledgeMatch[]> {
-  if (input.spaceIds.length === 0) return [];
+  const sharedPageIds = input.pageIds ?? [];
+  if (input.spaceIds.length === 0 && sharedPageIds.length === 0) return [];
   await ensureKnowledgeSchema();
 
   const limit = Math.min(Math.max(input.limit ?? 5, 1), 8);
@@ -240,6 +243,7 @@ export async function searchWikiKnowledge(input: {
     literal,
     organizationId: input.organizationId,
     spaceIds: input.spaceIds,
+    pageIds: sharedPageIds,
     // Over-fetch: some rows may be dropped by the access re-check below.
     limit: limit * 3,
   });
@@ -247,6 +251,7 @@ export async function searchWikiKnowledge(input: {
   // The index can lag behind moves and trashing (and Postgres writes can fail
   // independently of Mongo), so Mongo stays the source of truth for access.
   const allowedSpaces = new Set(input.spaceIds);
+  const allowedPages = new Set(sharedPageIds);
   const pageIds = [...new Set(rows.map((row) => row.page_id))].filter((id) => Types.ObjectId.isValid(id));
   const livePages = await WikiPage.find({
     _id: { $in: pageIds },
@@ -257,7 +262,7 @@ export async function searchWikiKnowledge(input: {
     .lean();
   const liveById = new Map(
     livePages
-      .filter((page) => allowedSpaces.has(String(page.spaceId)))
+      .filter((page) => allowedSpaces.has(String(page.spaceId)) || allowedPages.has(String(page._id)))
       .map((page) => [String(page._id), page])
   );
 
@@ -285,6 +290,7 @@ async function queryNearestChunks(input: {
   literal: string;
   organizationId: string;
   spaceIds: string[];
+  pageIds: string[];
   limit: number;
 }): Promise<ChunkRow[]> {
   const client = await getPostgresPool().connect();
@@ -302,10 +308,10 @@ async function queryNearestChunks(input: {
       `SELECT page_id, space_id, page_title, content, 1 - (embedding <=> $1::vector) AS score
          FROM wiki_page_chunks
         WHERE organization_id = $2
-          AND space_id = ANY($3::text[])
+          AND (space_id = ANY($3::text[]) OR page_id = ANY($5::text[]))
         ORDER BY embedding <=> $1::vector
         LIMIT $4`,
-      [input.literal, input.organizationId, input.spaceIds, input.limit]
+      [input.literal, input.organizationId, input.spaceIds, input.limit, input.pageIds]
     );
     await client.query("COMMIT");
     return result.rows;

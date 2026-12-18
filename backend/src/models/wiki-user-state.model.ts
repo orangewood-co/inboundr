@@ -46,29 +46,3 @@ wikiPageVisitSchema.index({ organizationId: 1, userId: 1, visitedAt: -1 });
 wikiPageVisitSchema.index({ pageId: 1 });
 
 export const WikiPageVisit = mongoose.model<IWikiPageVisit>("WikiPageVisit", wikiPageVisitSchema);
-
-/**
- * Heartbeat rows for "who else is here". Stored in Mongo (not process memory)
- * so presence stays correct with more than one API instance; the TTL index
- * cleans up rows from closed tabs.
- */
-export interface IWikiPresence extends Document {
-  organizationId: Types.ObjectId;
-  pageId: Types.ObjectId;
-  userId: string;
-  editing: boolean;
-  lastSeenAt: Date;
-}
-
-const wikiPresenceSchema = new Schema<IWikiPresence>({
-  organizationId: { type: Schema.Types.ObjectId, ref: "Organization", required: true },
-  pageId: { type: Schema.Types.ObjectId, ref: "WikiPage", required: true },
-  userId: { type: String, required: true },
-  editing: { type: Boolean, default: false },
-  lastSeenAt: { type: Date, required: true },
-});
-
-wikiPresenceSchema.index({ pageId: 1, userId: 1 }, { unique: true });
-wikiPresenceSchema.index({ lastSeenAt: 1 }, { expireAfterSeconds: 300 });
-
-export const WikiPresence = mongoose.model<IWikiPresence>("WikiPresence", wikiPresenceSchema);

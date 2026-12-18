@@ -55,6 +55,12 @@ export function WikiTrashDialog({
 }) {
   const queryClient = useQueryClient()
   const trashQuery = useQuery({ ...wikiTrashQueryOptions, enabled: open })
+  const navigationQuery = useQuery({ ...wikiNavigationQueryOptions, enabled: open })
+  // Deleting for good is for space admins; editors can only restore.
+  const adminSpaceIds = useMemo(
+    () => new Set((navigationQuery.data?.spaces ?? []).filter((space) => space.role === "admin").map((space) => space.id)),
+    [navigationQuery.data]
+  )
   const [busyId, setBusyId] = useState<string | null>(null)
   const [filter, setFilter] = useState("")
 
@@ -105,7 +111,9 @@ export function WikiTrashDialog({
       <DialogContent className="flex max-h-[80svh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
         <DialogHeader className="border-b px-5 py-4 pr-12">
           <DialogTitle>Trash</DialogTitle>
-          <DialogDescription>Restore pages, or delete them for good. Sub-pages come back with their parent.</DialogDescription>
+          <DialogDescription>
+            Restore pages, or delete them for good (space admins only). Sub-pages come back with their parent.
+          </DialogDescription>
         </DialogHeader>
         <div className="border-b px-5 py-3">
           <div className="relative">
@@ -149,17 +157,19 @@ export function WikiTrashDialog({
                   >
                     {busyId === page.id ? <Spinner /> : <RotateCcwIcon />}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Delete forever"
-                    className="hover:text-destructive"
-                    disabled={busyId === page.id}
-                    onClick={() => void handleDelete(page.id, wikiPageTitle(page))}
-                  >
-                    <Trash2Icon />
-                  </Button>
+                  {adminSpaceIds.has(page.spaceId) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Delete forever"
+                      className="hover:text-destructive"
+                      disabled={busyId === page.id}
+                      onClick={() => void handleDelete(page.id, wikiPageTitle(page))}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  )}
                 </div>
               )
             })

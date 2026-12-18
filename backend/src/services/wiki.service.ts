@@ -3,6 +3,8 @@ import type { Types } from "mongoose";
 import { OrganizationMember } from "../models/organization-member.model";
 import { WikiLink, WIKI_LINK_TARGET_TYPES, type WikiLinkTargetType } from "../models/wiki-link.model";
 import { WikiPage, type IWikiPage } from "../models/wiki-page.model";
+import { WikiCommentThread } from "../models/wiki-comment.model";
+import { WikiPageDoc } from "../models/wiki-page-doc.model";
 import { WikiPageVersion, type WikiPageVersionReason } from "../models/wiki-page-version.model";
 import {
   WikiSpace,
@@ -15,7 +17,7 @@ import {
   type WikiSpaceVisibility,
 } from "../models/wiki-space.model";
 import { WikiTemplate } from "../models/wiki-template.model";
-import { WikiFavorite, WikiPageVisit, WikiPresence } from "../models/wiki-user-state.model";
+import { WikiFavorite, WikiPageVisit } from "../models/wiki-user-state.model";
 import { createNotificationForRecipient } from "./notification.service";
 import { resolveUsersByIds } from "./user-lookup.service";
 import {
@@ -25,10 +27,26 @@ import {
   getSpaceRole,
   isValidObjectId,
   listReadableSpaces,
+  maxWikiRole,
+  pageShareAccess,
+  pageShareRecipients,
+  readablePageClause,
   readableSpaceIds,
+  readableWikiScope,
+  scopeIsEmpty,
+  canReadPageInScope,
+  sharedPageScope,
   toObjectId,
   type WikiAccessContext,
 } from "./wiki-access.service";
+import {
+  broadcastWikiPageSaved,
+  closeWikiCollabConnections,
+  flushLiveWikiDocuments,
+  openWikiDocumentPageIds,
+  pushHtmlToLiveWikiDocument,
+} from "./wiki-collab-hub";
+import { stripWikiCommentMarks, wikiHtmlToJson, wikiJsonToHtml } from "./wiki-doc.service";
 import {
   extractWikiReferences,
   normalizeWikiIcon,
@@ -64,7 +82,6 @@ const MAX_NAVIGATION_PAGES = 5000;
 const MAX_VERSIONS_PER_PAGE = 100;
 /** Saves by the same author within this window extend the same version. */
 const VERSION_COALESCE_MS = 15 * 60_000;
-const PRESENCE_WINDOW_MS = 40_000;
 const MAX_SPACE_MEMBERS = 500;
 
 type LeanPage = Pick<
@@ -83,7 +100,7 @@ type LeanPage = Pick<
   | "updatedAt"
 > & { _id: Types.ObjectId };
 
-type LeanSpace = Pick<
+export type LeanSpace = Pick<
   IWikiSpace,
   | "organizationId"
   | "kind"
@@ -98,7 +115,7 @@ type LeanSpace = Pick<
   | "createdByUserId"
   | "createdAt"
   | "updatedAt"
-> & { _id: Types.ObjectId };
+> & { _id: Types.ObjectId; allowPublicLinks?: boolean };
 
 const PAGE_SUMMARY_FIELDS =
   "organizationId spaceId parentId title icon order status lastEditedAt updatedByUserId createdByUserId createdAt updatedAt";
@@ -116,6 +133,7 @@ export function serializeSpace(space: LeanSpace, role: WikiRole) {
     icon: space.icon ?? null,
     visibility: space.visibility,
     orgRole: space.orgRole,
+    allowPublicLinks: space.allowPublicLinks !== false,
     members: space.kind === "personal" ? [] : space.members.map((m) => ({ userId: m.userId, role: m.role })),
     role,
     createdByUserId: space.createdByUserId,
@@ -137,9 +155,23 @@ export function serializePageSummary(page: LeanPage) {
   };
 }
 
+export function serializeVerification(verification: IWikiPage["verification"] | undefined) {
+  if (!verification?.verifiedAt) return null;
+  const expired = Boolean(verification.expiresAt && verification.expiresAt.getTime() <= Date.now());
+  return {
+    ownerUserId: verification.ownerUserId ?? null,
+    verifiedAt: verification.verifiedAt,
+    verifiedByUserId: verification.verifiedByUserId ?? null,
+    intervalDays: verification.intervalDays ?? null,
+    expiresAt: verification.expiresAt ?? null,
+    state: expired ? ("expired" as const) : ("verified" as const),
+  };
+}
+
 function serializePage(page: LeanPage & Pick<IWikiPage, "contentHtml" | "revision">) {
   return {
     ...serializePageSummary(page),
+    verification: serializeVerification((page as Partial<Pick<IWikiPage, "verification">>).verification),
     contentHtml: page.contentHtml,
     revision: page.revision,
     status: page.status,
@@ -163,7 +195,7 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function userDirectory(userIds: string[]) {
+export async function userDirectory(userIds: string[]) {
   const users = await resolveUsersByIds(userIds);
   const directory: Record<string, { name: string; email: string | null; image: string | null }> = {};
   for (const id of new Set(userIds.filter(Boolean))) {
@@ -191,7 +223,14 @@ async function loadSpace(ctx: WikiAccessContext, spaceId: unknown) {
   return { space: space as LeanSpace, role };
 }
 
-async function loadPage(
+/**
+ * Loads a page the caller can open. `role` is their effective role (space
+ * role or page share, whichever is stronger); `spaceRole` is the space part
+ * alone, which space-level actions (move, trash, sharing) require.
+ * `shareRootId` is set when only a share grants access: the topmost page
+ * shared with them, above which they see nothing.
+ */
+export async function loadPage(
   ctx: WikiAccessContext,
   pageId: unknown,
   options: { allowTrashed?: boolean } = {}
@@ -199,14 +238,41 @@ async function loadPage(
   if (!isValidObjectId(pageId)) throw new WikiError("Page not found", 404);
   const page = await WikiPage.findOne({ _id: pageId, organizationId: ctx.organizationId }).lean();
   if (!page) throw new WikiError("Page not found", 404);
-  const { space, role } = await loadSpace(ctx, String(page.spaceId)).catch(() => {
-    throw new WikiError("Page not found", 404);
-  });
+  const space = await WikiSpace.findOne({ _id: page.spaceId, organizationId: ctx.organizationId }).lean();
+  // Missing and inaccessible pages look the same, so ids can't be probed.
+  if (!space || space.status !== "active") throw new WikiError("Page not found", 404);
+
+  const spaceRole = getSpaceRole(space, ctx);
+  let role: WikiRole | null = spaceRole;
+  let shareRootId: string | null = null;
+  if (!canEdit(spaceRole)) {
+    const share = await pageShareAccess(ctx.organizationId, page, ctx.userId);
+    if (share) {
+      role = maxWikiRole(spaceRole, share.role);
+      if (!spaceRole) shareRootId = share.rootId;
+    }
+  }
+  if (!role) throw new WikiError("Page not found", 404);
   if (page.status !== "active" && !options.allowTrashed) throw new WikiError("Page not found", 404);
-  return { page, space, role };
+  return { page, space: space as LeanSpace, role, spaceRole, shareRootId };
 }
 
-function requireEditor(role: WikiRole) {
+/** Moving, trashing, duplicating and sharing stay with the page's space members. */
+export function requireSpaceEditor(loaded: { spaceRole: WikiRole | null }) {
+  if (!canEdit(loaded.spaceRole)) {
+    throw new WikiError("Only editors of this page's space can do that", 403);
+  }
+}
+
+/** After access to a space changes, open documents in it reconnect and re-check. */
+async function reauthorizeLiveDocumentsInSpace(spaceId: Types.ObjectId) {
+  const open = openWikiDocumentPageIds();
+  if (open.length === 0) return;
+  const inSpace = await WikiPage.find({ _id: { $in: open }, spaceId }).select("_id").lean();
+  closeWikiCollabConnections(inSpace.map((page) => String(page._id)));
+}
+
+export function requireEditor(role: WikiRole) {
   if (!canEdit(role)) throw new WikiError("You have view-only access to this space", 403);
 }
 
@@ -246,15 +312,29 @@ async function nextSiblingOrder(spaceId: Types.ObjectId, parentId: Types.ObjectI
 
 export async function getNavigation(ctx: WikiAccessContext) {
   await ensurePersonalSpace(ctx);
-  const entries = await listReadableSpaces(ctx);
+  const [entries, shared] = await Promise.all([listReadableSpaces(ctx), sharedPageScope(ctx)]);
   const spaceIds = entries.map((entry) => entry.space._id);
+  const readableSpaces = new Set(spaceIds.map(String));
 
-  const [pages, favorites, visits] = await Promise.all([
+  const [pages, sharedPages, favorites, visits] = await Promise.all([
     WikiPage.find({ organizationId: ctx.organizationId, spaceId: { $in: spaceIds }, status: "active" })
       .select(PAGE_SUMMARY_FIELDS)
       .sort({ order: 1, createdAt: 1 })
       .limit(MAX_NAVIGATION_PAGES)
       .lean(),
+    // Pages people shared with the caller, outside spaces they can open.
+    shared.objectIds.length > 0
+      ? WikiPage.find({
+          organizationId: ctx.organizationId,
+          _id: { $in: shared.objectIds },
+          spaceId: { $nin: spaceIds },
+          status: "active",
+        })
+          .select(PAGE_SUMMARY_FIELDS)
+          .sort({ order: 1, createdAt: 1 })
+          .limit(MAX_NAVIGATION_PAGES)
+          .lean()
+      : Promise.resolve([]),
     WikiFavorite.find({ organizationId: ctx.organizationId, userId: ctx.userId })
       .sort({ createdAt: 1 })
       .lean(),
@@ -264,7 +344,9 @@ export async function getNavigation(ctx: WikiAccessContext) {
       .lean(),
   ]);
 
-  const visible = new Set(pages.map((page) => String(page._id)));
+  const sharedOnly = sharedPages.filter((page) => !readableSpaces.has(String(page.spaceId)));
+  const sharedIds = new Set(sharedOnly.map((page) => String(page._id)));
+  const visible = new Set([...pages, ...sharedOnly].map((page) => String(page._id)));
   const spaces = entries
     .map((entry) => serializeSpace(entry.space as LeanSpace, entry.role))
     // Personal space first, then team spaces alphabetically.
@@ -275,6 +357,14 @@ export async function getNavigation(ctx: WikiAccessContext) {
   return {
     spaces,
     pages: pages.map((page) => serializePageSummary(page as LeanPage)),
+    shared: {
+      pages: sharedOnly.map((page) => ({
+        ...serializePageSummary(page as LeanPage),
+        // Shown at the top of "Shared with Me" (its parent isn't shared with them).
+        isRoot: !page.parentId || !sharedIds.has(String(page.parentId)),
+        role: shared.roles.get(String(page._id)) ?? "viewer",
+      })),
+    },
     favoritePageIds: favorites.map((f) => String(f.pageId)).filter((id) => visible.has(id)),
     recentPageIds: visits
       .map((v) => String(v.pageId))
@@ -294,6 +384,7 @@ export interface SpaceInput {
   visibility?: unknown;
   orgRole?: unknown;
   members?: unknown;
+  allowPublicLinks?: unknown;
 }
 
 async function normalizeMembers(
@@ -343,6 +434,7 @@ export async function createSpace(ctx: WikiAccessContext, input: SpaceInput) {
   ];
 
   const space = await WikiSpace.create({
+    allowPublicLinks: input.allowPublicLinks !== false,
     organizationId: ctx.organizationId,
     kind: "team",
     name,
@@ -373,6 +465,8 @@ export async function updateSpace(ctx: WikiAccessContext, spaceId: unknown, inpu
     patch.description = String(input.description ?? "").trim().slice(0, 500) || null;
   }
   if (input.icon !== undefined) patch.icon = normalizeWikiIcon(input.icon);
+  // Turning this off stops every existing public link in the space at once.
+  if (input.allowPublicLinks !== undefined) patch.allowPublicLinks = input.allowPublicLinks === true;
 
   if (space.kind === "team") {
     if (input.visibility !== undefined) {
@@ -392,6 +486,7 @@ export async function updateSpace(ctx: WikiAccessContext, spaceId: unknown, inpu
   }
 
   const updated = await WikiSpace.findByIdAndUpdate(space._id, patch, { returnDocument: "after" }).lean();
+  await reauthorizeLiveDocumentsInSpace(space._id as Types.ObjectId);
   if (!updated) throw new WikiError("Space not found", 404);
   const newRole = getSpaceRole(updated, ctx);
   return newRole ? serializeSpace(updated as LeanSpace, newRole) : null;
@@ -403,6 +498,7 @@ export async function archiveSpace(ctx: WikiAccessContext, spaceId: unknown) {
   if (!canAdminister(role)) throw new WikiError("Only space admins can archive a space", 403);
 
   await WikiSpace.updateOne({ _id: space._id }, { status: "archived", archivedAt: new Date() });
+  await reauthorizeLiveDocumentsInSpace(space._id as Types.ObjectId);
   const pages = await WikiPage.find({ spaceId: space._id }).select("_id").lean();
   await removeWikiPagesFromIndex(pages.map((page) => String(page._id)));
 }
@@ -431,8 +527,22 @@ async function resolveTemplate(ctx: WikiAccessContext, templateId: unknown) {
 }
 
 export async function createPage(ctx: WikiAccessContext, input: CreatePageInput) {
-  const { space, role } = await loadSpace(ctx, input.spaceId);
-  requireEditor(role);
+  let space: LeanSpace;
+  if (input.parentId) {
+    // Sub-pages need edit access to the parent, which a page share can give.
+    const parent = await loadPage(ctx, input.parentId).catch(() => {
+      throw new WikiError("Parent page not found", 404);
+    });
+    requireEditor(parent.role);
+    if (input.spaceId !== undefined && String(input.spaceId) !== String(parent.space._id)) {
+      throw new WikiError("Parent page not found", 404);
+    }
+    space = parent.space;
+  } else {
+    const loaded = await loadSpace(ctx, input.spaceId);
+    requireEditor(loaded.role);
+    space = loaded.space;
+  }
 
   let parentId: Types.ObjectId | null = null;
   if (input.parentId) {
@@ -508,11 +618,11 @@ async function resolveLinkedPages(ctx: WikiAccessContext, sourcePageId: Types.Ob
   const targetIds = links.map((link) => link.targetId).filter(isValidObjectId);
   if (targetIds.length === 0) return {};
 
-  const [targets, readable] = await Promise.all([
+  const [targets, scope] = await Promise.all([
     WikiPage.find({ _id: { $in: targetIds }, organizationId: ctx.organizationId })
       .select("spaceId title icon status")
       .lean(),
-    readableSpaceIds(ctx),
+    readableWikiScope(ctx),
   ]);
 
   const result: Record<
@@ -524,7 +634,8 @@ async function resolveLinkedPages(ctx: WikiAccessContext, sourcePageId: Types.Ob
   for (const id of targetIds) result[id] = { title: "", icon: null, state: "restricted" };
   for (const target of targets) {
     const id = String(target._id);
-    if (!readable.roles.has(String(target.spaceId))) {
+    // (Trashed pages drop out of shared scopes; they read as restricted.)
+    if (!canReadPageInScope(scope, target)) {
       result[id] = { title: "", icon: null, state: "restricted" };
     } else {
       result[id] = {
@@ -538,10 +649,10 @@ async function resolveLinkedPages(ctx: WikiAccessContext, sourcePageId: Types.Ob
 }
 
 export async function getPageDetail(ctx: WikiAccessContext, pageId: unknown) {
-  const { page, space, role } = await loadPage(ctx, pageId, { allowTrashed: true });
+  const { page, space, role, spaceRole, shareRootId } = await loadPage(ctx, pageId, { allowTrashed: true });
   const pageObjectId = page._id as Types.ObjectId;
 
-  const [ancestors, children, linkedPages, favorite] = await Promise.all([
+  const [allAncestors, children, linkedPages, favorite] = await Promise.all([
     ancestorsOf(ctx.organizationId, page.parentId ?? null),
     WikiPage.find({ organizationId: ctx.organizationId, parentId: pageObjectId, status: "active" })
       .select(PAGE_SUMMARY_FIELDS)
@@ -559,14 +670,31 @@ export async function getPageDetail(ctx: WikiAccessContext, pageId: unknown) {
     ).catch((err) => console.error("Failed to record wiki page visit:", err));
   }
 
+  // People with only a share see the tree from the shared page down, and
+  // nothing about the space it lives in.
+  const viaShare = shareRootId !== null;
+  const rootIndex = viaShare ? allAncestors.findIndex((ancestor) => ancestor.id === shareRootId) : -1;
+  const ancestors = viaShare ? (rootIndex >= 0 ? allAncestors.slice(rootIndex) : []) : allAncestors;
+  const serializedSpace = serializeSpace(space, role);
+
   return {
     page: serializePage(page as LeanPage & Pick<IWikiPage, "contentHtml" | "revision">),
-    space: serializeSpace(space, role),
+    space: viaShare
+      ? { ...serializedSpace, name: "Shared with Me", description: null, icon: null, members: [] }
+      : serializedSpace,
+    access: { role, spaceRole, viaShare },
     ancestors,
     children: children.map((child) => serializePageSummary(child as LeanPage)),
     linkedPages,
     isFavorite: Boolean(favorite),
-    users: await userDirectory([page.createdByUserId, page.updatedByUserId]),
+    users: await userDirectory(
+      [
+        page.createdByUserId,
+        page.updatedByUserId,
+        page.verification?.ownerUserId ?? "",
+        page.verification?.verifiedByUserId ?? "",
+      ].filter(Boolean)
+    ),
     trashed:
       page.status === "trashed"
         ? { trashedAt: page.trashedAt, trashedByUserId: page.trashedByUserId }
@@ -645,23 +773,30 @@ async function recordVersion(
   }
 }
 
-/** Users who can open a space, among `candidateIds`. */
-async function filterUsersWithSpaceAccess(
+/**
+ * Users who can open a space (or, given `page`, that page, which shares can
+ * open to more people), among `candidateIds`.
+ */
+export async function filterUsersWithSpaceAccess(
   organizationId: Types.ObjectId,
   space: LeanSpace,
-  candidateIds: string[]
+  candidateIds: string[],
+  page?: { _id: unknown; parentId?: Types.ObjectId | null; shares?: IWikiPage["shares"] }
 ) {
   if (candidateIds.length === 0) return [];
-  const members = await OrganizationMember.find({ organizationId, userId: { $in: candidateIds } })
-    .select("userId role")
-    .lean();
+  const [members, shared] = await Promise.all([
+    OrganizationMember.find({ organizationId, userId: { $in: candidateIds } }).select("userId role").lean(),
+    page ? pageShareRecipients(organizationId, page) : Promise.resolve(new Map<string, string>()),
+  ]);
   return members
-    .filter((member) =>
-      getSpaceRole(space, {
-        organizationId,
-        userId: member.userId,
-        isOrgManager: member.role === "owner" || member.role === "admin",
-      })
+    .filter(
+      (member) =>
+        shared.has(member.userId) ||
+        getSpaceRole(space, {
+          organizationId,
+          userId: member.userId,
+          isOrgManager: member.role === "owner" || member.role === "admin",
+        })
     )
     .map((member) => member.userId);
 }
@@ -669,7 +804,14 @@ async function filterUsersWithSpaceAccess(
 async function notifyNewMentions(input: {
   ctx: WikiAccessContext;
   space: LeanSpace;
-  page: { _id: Types.ObjectId; title: string; contentText: string; revision: number };
+  page: {
+    _id: Types.ObjectId;
+    parentId: Types.ObjectId | null;
+    shares: IWikiPage["shares"];
+    title: string;
+    contentText: string;
+    revision: number;
+  };
   newlyMentioned: string[];
 }) {
   try {
@@ -677,7 +819,8 @@ async function notifyNewMentions(input: {
     const recipients = await filterUsersWithSpaceAccess(
       input.ctx.organizationId,
       input.space,
-      candidates
+      candidates,
+      input.page
     );
     if (recipients.length === 0) return;
 
@@ -719,7 +862,9 @@ async function applyPageUpdate(
   ctx: WikiAccessContext,
   loaded: Awaited<ReturnType<typeof loadPage>>,
   input: UpdatePageInput,
-  reason: WikiPageVersionReason
+  reason: WikiPageVersionReason,
+  /** "collab": the HTML came from the live document, so don't push it back. */
+  source: "rest" | "collab" = "rest"
 ) {
   const { page, space } = loaded;
   const set: Record<string, unknown> = {};
@@ -751,7 +896,10 @@ async function applyPageUpdate(
     if (input.contentHtml.length > WIKI_CONTENT_MAX_CHARS) {
       throw new WikiError("This page is too large to save. Split it into sub-pages.", 413);
     }
-    const contentHtml = sanitizeWikiHtml(input.contentHtml);
+    // Through the editor schema, so stored HTML is exactly what the live
+    // document will produce (no spurious changes on the next sync).
+    const sanitized = sanitizeWikiHtml(input.contentHtml);
+    const contentHtml = source === "rest" ? sanitizeWikiHtml(wikiJsonToHtml(wikiHtmlToJson(sanitized))) : sanitized;
     if (contentHtml !== page.contentHtml) {
       contentChanged = true;
       references = extractWikiReferences(contentHtml);
@@ -807,6 +955,8 @@ async function applyPageUpdate(
         space,
         page: {
           _id: updated._id as Types.ObjectId,
+          parentId: updated.parentId ?? null,
+          shares: updated.shares ?? [],
           title: updated.title,
           contentText: updated.contentText,
           revision: updated.revision,
@@ -816,7 +966,49 @@ async function applyPageUpdate(
     }
   }
 
+  if (contentChanged && source === "rest") {
+    await pushHtmlToLiveWikiDocument(String(updated._id), updated.contentHtml, ctx.userId).catch((err) =>
+      console.error("Failed to update the live Wiki document:", err)
+    );
+  }
+  broadcastWikiPageSaved(String(updated._id), {
+    title: updated.title,
+    icon: updated.icon ?? null,
+    revision: updated.revision,
+    lastEditedAt: (updated.lastEditedAt ?? new Date()).toISOString(),
+    updatedByUserId: ctx.userId,
+    contentChanged,
+  });
+
   return serializePage(updated as LeanPage & Pick<IWikiPage, "contentHtml" | "revision">);
+}
+
+/** Access check used by the collaboration server (trashed pages open read-only). */
+export async function getWikiPageAccess(ctx: WikiAccessContext, pageId: unknown) {
+  return loadPage(ctx, pageId, { allowTrashed: true });
+}
+
+/**
+ * Stores what the live document now says. `authorUserId` was authorized as an
+ * editor when they connected; the save is attributed to them.
+ */
+export async function applyCollabContent(pageId: string, html: string, authorUserId: string) {
+  const page = await WikiPage.findById(pageId).lean();
+  if (!page || page.status !== "active") return null;
+  const space = await WikiSpace.findById(page.spaceId).lean();
+  if (!space) return null;
+  const ctx: WikiAccessContext = {
+    organizationId: page.organizationId as Types.ObjectId,
+    userId: authorUserId,
+    isOrgManager: false,
+  };
+  return applyPageUpdate(
+    ctx,
+    { page, space: space as LeanSpace, role: "editor", spaceRole: null, shareRootId: null },
+    { contentHtml: html, force: true },
+    "edit",
+    "collab"
+  );
 }
 
 export async function updatePage(ctx: WikiAccessContext, pageId: unknown, input: UpdatePageInput) {
@@ -833,8 +1025,9 @@ export interface MovePageInput {
 }
 
 export async function movePage(ctx: WikiAccessContext, pageId: unknown, input: MovePageInput) {
-  const { page, space, role } = await loadPage(ctx, pageId);
-  requireEditor(role);
+  const loaded = await loadPage(ctx, pageId);
+  requireSpaceEditor(loaded);
+  const { page, space } = loaded;
 
   let targetSpace = space;
   if (input.spaceId !== undefined && String(input.spaceId) !== String(space._id)) {
@@ -919,14 +1112,17 @@ export async function movePage(ctx: WikiAccessContext, pageId: unknown, input: M
       { $set: { sourceSpaceId: targetSpace._id } }
     );
     await updateIndexedWikiPagesSpace(movedIds.map(String), String(targetSpace._id));
+    // Access follows the space: make live editors re-authorize.
+    closeWikiCollabConnections(movedIds.map(String));
   }
 
   return { moved: true };
 }
 
 export async function duplicatePage(ctx: WikiAccessContext, pageId: unknown) {
-  const { page, role } = await loadPage(ctx, pageId);
-  requireEditor(role);
+  const loaded = await loadPage(ctx, pageId);
+  requireSpaceEditor(loaded);
+  const { page } = loaded;
 
   // Insert right below the original.
   const siblings = await WikiPage.find({
@@ -946,7 +1142,7 @@ export async function duplicatePage(ctx: WikiAccessContext, pageId: unknown) {
     parentId: page.parentId ?? null,
     title,
     icon: page.icon ?? null,
-    contentHtml: page.contentHtml,
+    contentHtml: stripWikiCommentMarks(page.contentHtml),
     contentText: page.contentText,
     contentHash: computeWikiContentHash(title, page.contentText),
     order: 0,
@@ -974,11 +1170,14 @@ export async function duplicatePage(ctx: WikiAccessContext, pageId: unknown) {
 }
 
 export async function trashPage(ctx: WikiAccessContext, pageId: unknown) {
-  const { page, role } = await loadPage(ctx, pageId);
-  requireEditor(role);
+  const loaded = await loadPage(ctx, pageId);
+  requireSpaceEditor(loaded);
+  const { page } = loaded;
 
   const now = new Date();
   const descendants = await collectDescendantIds(ctx.organizationId, page._id as Types.ObjectId);
+  // Trashed pages reject saves, so store what open editors have typed first.
+  await flushLiveWikiDocuments([String(page._id), ...descendants.map(String)]);
   await WikiPage.updateOne(
     { _id: page._id },
     {
@@ -1009,12 +1208,14 @@ export async function trashPage(ctx: WikiAccessContext, pageId: unknown) {
     );
   }
   await removeWikiPagesFromIndex([String(page._id), ...descendants.map(String)]);
+  closeWikiCollabConnections([String(page._id), ...descendants.map(String)]);
   return { trashed: true };
 }
 
 export async function restorePage(ctx: WikiAccessContext, pageId: unknown) {
-  const { page, role } = await loadPage(ctx, pageId, { allowTrashed: true });
-  requireEditor(role);
+  const loaded = await loadPage(ctx, pageId, { allowTrashed: true });
+  requireSpaceEditor(loaded);
+  const { page } = loaded;
   if (page.status !== "trashed") return { restored: true };
   if (page.trashedWithPageId) {
     throw new WikiError("Restore the parent page this page was deleted with", 400);
@@ -1038,12 +1239,13 @@ export async function restorePage(ctx: WikiAccessContext, pageId: unknown) {
   for (const id of [page._id, ...companions.map((c) => c._id)]) {
     scheduleWikiPageIndex(id as Types.ObjectId);
   }
+  closeWikiCollabConnections([String(page._id), ...companions.map((c) => String(c._id))]);
   return { restored: true };
 }
 
 export async function deletePagePermanently(ctx: WikiAccessContext, pageId: unknown) {
   const { page, role } = await loadPage(ctx, pageId, { allowTrashed: true });
-  requireEditor(role);
+  if (!canAdminister(role)) throw new WikiError("Only space admins can delete pages permanently", 403);
   if (page.status !== "trashed") throw new WikiError("Move the page to the trash first", 400);
   if (page.trashedWithPageId) {
     throw new WikiError("Delete the parent page this page was deleted with", 400);
@@ -1058,8 +1260,10 @@ export async function deletePagePermanently(ctx: WikiAccessContext, pageId: unkn
     WikiLink.deleteMany({ sourcePageId: { $in: ids } }),
     WikiFavorite.deleteMany({ pageId: { $in: ids } }),
     WikiPageVisit.deleteMany({ pageId: { $in: ids } }),
-    WikiPresence.deleteMany({ pageId: { $in: ids } }),
+    WikiPageDoc.deleteMany({ pageId: { $in: ids } }),
+    WikiCommentThread.deleteMany({ pageId: { $in: ids } }),
   ]);
+  closeWikiCollabConnections(ids.map(String));
   // Children of deleted pages (normally ones trashed separately) become
   // top-level, so nothing is left pointing at a page that no longer exists.
   await WikiPage.updateMany({ parentId: { $in: ids } }, { $set: { parentId: null } });
@@ -1160,12 +1364,15 @@ export async function restoreVersion(ctx: WikiAccessContext, pageId: unknown, ve
 // ---------------------------------------------------------------------------
 
 async function pagesLinkingTo(ctx: WikiAccessContext, targetType: WikiLinkTargetType, targetId: string) {
-  const readable = await readableSpaceIds(ctx);
+  const scope = await readableWikiScope(ctx);
+  const readable = scope.spaces;
   const links = await WikiLink.find({
     organizationId: ctx.organizationId,
     targetType,
     targetId,
-    sourceSpaceId: { $in: readable.objectIds },
+    ...(scope.shared.objectIds.length > 0
+      ? { $or: [{ sourceSpaceId: { $in: readable.objectIds } }, { sourcePageId: { $in: scope.shared.objectIds } }] }
+      : { sourceSpaceId: { $in: readable.objectIds } }),
   })
     .select("sourcePageId")
     .limit(500)
@@ -1174,7 +1381,7 @@ async function pagesLinkingTo(ctx: WikiAccessContext, targetType: WikiLinkTarget
   if (sourceIds.length === 0) return [];
 
   const [pages, spaces] = await Promise.all([
-    WikiPage.find({ _id: { $in: sourceIds }, status: "active", spaceId: { $in: readable.objectIds } })
+    WikiPage.find({ _id: { $in: sourceIds }, status: "active", ...readablePageClause(scope) })
       .select(`${PAGE_SUMMARY_FIELDS} contentText`)
       .sort({ lastEditedAt: -1 })
       .limit(100)
@@ -1187,7 +1394,7 @@ async function pagesLinkingTo(ctx: WikiAccessContext, targetType: WikiLinkTarget
     const space = spaceById.get(String(page.spaceId));
     return {
       ...serializePageSummary(page as LeanPage),
-      spaceName: space?.name ?? "",
+      spaceName: space?.name ?? "Shared with Me",
       spaceIcon: space?.icon ?? null,
       excerpt: page.contentText.replace(/\s+/g, " ").trim().slice(0, 160),
     };
@@ -1211,13 +1418,14 @@ export async function getRecordReferences(ctx: WikiAccessContext, type: unknown,
 export async function searchPages(ctx: WikiAccessContext, rawQuery: unknown, rawLimit?: unknown) {
   const query = String(rawQuery ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
   const limit = Math.min(Math.max(Number(rawLimit) || 10, 1), 30);
-  const readable = await readableSpaceIds(ctx);
-  if (readable.objectIds.length === 0) return { pages: [] };
+  const scope = await readableWikiScope(ctx);
+  const readable = scope.spaces;
+  if (scopeIsEmpty(scope)) return { pages: [] };
 
   const base = {
     organizationId: ctx.organizationId,
-    spaceId: { $in: readable.objectIds },
     status: "active" as const,
+    ...readablePageClause(scope),
   };
 
   const spaces = await WikiSpace.find({ _id: { $in: readable.objectIds } }).select("name icon").lean();
@@ -1226,7 +1434,7 @@ export async function searchPages(ctx: WikiAccessContext, rawQuery: unknown, raw
     const space = spaceById.get(String(page.spaceId));
     return {
       ...serializePageSummary(page),
-      spaceName: space?.name ?? "",
+      spaceName: space?.name ?? "Shared with Me",
       spaceIcon: space?.icon ?? null,
       matchedIn,
       snippet: snippetAround(page.contentText ?? "", matchedIn === "content" ? query : ""),
@@ -1281,7 +1489,7 @@ export async function searchPages(ctx: WikiAccessContext, rawQuery: unknown, raw
 }
 
 // ---------------------------------------------------------------------------
-// Favorites & presence
+// Favorites
 // ---------------------------------------------------------------------------
 
 export async function setFavorite(ctx: WikiAccessContext, pageId: unknown, favorite: boolean) {
@@ -1293,38 +1501,6 @@ export async function setFavorite(ctx: WikiAccessContext, pageId: unknown, favor
     await WikiFavorite.deleteOne(filter);
   }
   return { isFavorite: favorite };
-}
-
-export async function heartbeatPresence(ctx: WikiAccessContext, pageId: unknown, editing: boolean) {
-  const { page } = await loadPage(ctx, pageId);
-  const now = new Date();
-  await WikiPresence.updateOne(
-    { pageId: page._id, userId: ctx.userId },
-    { $set: { organizationId: ctx.organizationId, editing, lastSeenAt: now } },
-    { upsert: true }
-  );
-
-  const others = await WikiPresence.find({
-    pageId: page._id,
-    userId: { $ne: ctx.userId },
-    lastSeenAt: { $gte: new Date(now.getTime() - PRESENCE_WINDOW_MS) },
-  }).lean();
-  const users = await userDirectory(others.map((row) => row.userId));
-
-  return {
-    revision: (await WikiPage.findById(page._id).select("revision").lean())?.revision ?? page.revision,
-    others: others.map((row) => ({
-      userId: row.userId,
-      editing: row.editing,
-      name: users[row.userId]?.name ?? "Teammate",
-      image: users[row.userId]?.image ?? null,
-    })),
-  };
-}
-
-export async function leavePresence(ctx: WikiAccessContext, pageId: unknown) {
-  if (!isValidObjectId(pageId)) return;
-  await WikiPresence.deleteOne({ pageId: toObjectId(pageId), userId: ctx.userId });
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,7 +1545,7 @@ export async function createTemplateFromPage(
     name,
     description: String(input.description ?? "").trim().slice(0, 240) || null,
     icon: page.icon ?? null,
-    contentHtml: page.contentHtml,
+    contentHtml: stripWikiCommentMarks(page.contentHtml),
     createdByUserId: ctx.userId,
   });
   return { id: String(template._id), name: template.name };

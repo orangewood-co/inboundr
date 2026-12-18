@@ -4,6 +4,7 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import {
   ChevronRightIcon,
   FileTextIcon,
+  FileUpIcon,
   HomeIcon,
   LayersIcon,
   MoreHorizontalIcon,
@@ -27,16 +28,19 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WikiMoveDialog, WikiSaveTemplateDialog, WikiSearchDialog, WikiTrashDialog } from "@/components/wiki/wiki-dialogs"
+import { WikiImportDialog, type WikiImportTarget } from "@/components/wiki/wiki-import-dialog"
 import { WikiPageTree } from "@/components/wiki/wiki-page-tree"
 import { WikiSpaceDialog } from "@/components/wiki/wiki-space-dialog"
 import { useWikiActions } from "@/components/wiki/use-wiki-actions"
 import { cn } from "@/lib/utils"
 import {
+  allNavigationPages,
   buildWikiTree,
   wikiNavigationQueryOptions,
   wikiPageTitle,
   type WikiNavigation,
   type WikiSpace,
+  type WikiTreeNode,
 } from "@/lib/wiki"
 
 // ---------------------------------------------------------------------------
@@ -50,6 +54,7 @@ interface WikiShellContextValue {
   openSpaceDialog: (space: WikiSpace | null) => void
   openMoveDialog: (pageId: string) => void
   openSaveTemplate: (page: { id: string; title: string }) => void
+  openImport: (target: WikiImportTarget) => void
   /** Creates a page at the top of the given space (or the best default). */
   createPageIn: (spaceId?: string | null, parentId?: string | null, templateId?: string) => void
 }
@@ -124,6 +129,71 @@ function SidebarLink({
   )
 }
 
+/** A read-only tree row for pages shared with the user (no drag, move or trash). */
+function SharedTreeItem({
+  node,
+  depth,
+  activePageId,
+  expanded,
+  onToggle,
+  onNavigate,
+}: {
+  node: WikiTreeNode
+  depth: number
+  activePageId: string | null
+  expanded: Set<string>
+  onToggle: (pageId: string) => void
+  onNavigate?: () => void
+}) {
+  const open = expanded.has(node.id)
+  return (
+    <div>
+      <div
+        className={cn(
+          "flex h-7 items-center gap-1 rounded-md pr-2 text-[13px] text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+          node.id === activePageId && "bg-muted font-medium text-foreground"
+        )}
+        style={{ paddingLeft: 4 + depth * 12 }}
+      >
+        <button
+          type="button"
+          aria-label={open ? "Collapse" : "Expand"}
+          onClick={() => onToggle(node.id)}
+          className={cn(
+            "flex size-5 shrink-0 items-center justify-center rounded hover:bg-muted",
+            node.children.length === 0 && "invisible"
+          )}
+        >
+          <ChevronRightIcon className={cn("size-3 transition-transform", open && "rotate-90")} />
+        </button>
+        <Link
+          to="/wiki/$pageId"
+          params={{ pageId: node.id }}
+          onClick={onNavigate}
+          className="flex min-w-0 flex-1 items-center gap-1.5"
+        >
+          <span className="flex size-4 shrink-0 items-center justify-center text-sm">
+            {node.icon ?? <FileTextIcon className="size-3.5" />}
+          </span>
+          <span className="truncate">{wikiPageTitle(node)}</span>
+        </Link>
+      </div>
+      {open &&
+        node.children.map((child) => (
+          <SharedTreeItem
+            key={child.id}
+            node={child}
+            depth={depth + 1}
+            activePageId={activePageId}
+            expanded={expanded}
+            onToggle={onToggle}
+            onNavigate={onNavigate}
+          />
+        ))}
+    </div>
+  )
+}
+
 /** The shell remounts with each page; keep the tree's scroll position across them. */
 let sidebarScrollTop = 0
 
@@ -137,8 +207,13 @@ function WikiSidebar({ activePageId, onNavigate }: { activePageId: string | null
 
   const forest = useMemo(() => buildWikiTree(navigation?.pages ?? []), [navigation?.pages])
   const pageById = useMemo(
-    () => new Map((navigation?.pages ?? []).map((page) => [page.id, page])),
-    [navigation?.pages]
+    () => new Map(allNavigationPages(navigation).map((page) => [page.id, page])),
+    [navigation]
+  )
+  // Shared pages hang off parents the user can't see: their roots are one list.
+  const sharedRoots = useMemo(
+    () => [...buildWikiTree(navigation?.shared.pages ?? []).values()].flat().sort((a, b) => a.title.localeCompare(b.title)),
+    [navigation?.shared.pages]
   )
   const favoriteIds = useMemo(() => new Set(navigation?.favoritePageIds ?? []), [navigation?.favoritePageIds])
 
@@ -298,6 +373,14 @@ function WikiSidebar({ activePageId, onNavigate }: { activePageId: string | null
                               New Page
                             </DropdownMenuItem>
                           )}
+                          {space.role !== "viewer" && (
+                            <DropdownMenuItem
+                              onSelect={() => shell.openImport({ spaceId: space.id, parentId: null, label: space.name })}
+                            >
+                              <FileUpIcon />
+                              Import...
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem onSelect={() => shell.openSpaceDialog(space)}>
                             <Settings2Icon />
                             {space.role === "admin" ? "Space Settings" : "Space Details"}
@@ -322,6 +405,24 @@ function WikiSidebar({ activePageId, onNavigate }: { activePageId: string | null
                 )
               }}
             />
+            {sharedRoots.length > 0 ? (
+              <section className="mt-3">
+                <p className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
+                  Shared with Me
+                </p>
+                {sharedRoots.map((node) => (
+                  <SharedTreeItem
+                    key={node.id}
+                    node={node}
+                    depth={0}
+                    activePageId={activePageId}
+                    expanded={expanded}
+                    onToggle={toggleExpanded}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </section>
+            ) : null}
           </>
         )}
       </div>
@@ -358,6 +459,7 @@ export function WikiShell({
   })
   const [movePageId, setMovePageId] = useState<string | null>(null)
   const [templatePage, setTemplatePage] = useState<{ id: string; title: string } | null>(null)
+  const [importTarget, setImportTarget] = useState<WikiImportTarget | null>(null)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
   const navigation = navigationQuery.data
@@ -395,6 +497,7 @@ export function WikiShell({
       openSpaceDialog: (space) => setSpaceDialog({ open: true, space }),
       openMoveDialog: setMovePageId,
       openSaveTemplate: setTemplatePage,
+      openImport: setImportTarget,
       createPageIn,
     }),
     [createPageIn, navigation]
@@ -464,6 +567,7 @@ export function WikiShell({
           onMove={(pageId, target) => void actions.movePage(pageId, target)}
         />
         <WikiSaveTemplateDialog page={templatePage} onOpenChange={(open) => !open && setTemplatePage(null)} />
+        <WikiImportDialog target={importTarget} onOpenChange={(open) => !open && setImportTarget(null)} />
       </WikiShellContext.Provider>
     </AppLayout>
   )

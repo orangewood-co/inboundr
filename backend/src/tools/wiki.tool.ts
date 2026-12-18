@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AuthenticatedRequest, OrganizationRequest } from "../middleware/auth.middleware";
 import { getEmployeeAccessState } from "../services/employee-access.service";
 import { hasEffectiveFeature } from "../services/entitlement.service";
-import { readableSpaceIds } from "../services/wiki-access.service";
+import { readableWikiScope } from "../services/wiki-access.service";
 import { searchWikiKnowledge } from "../services/wiki-index.service";
 
 type WikiToolContext = {
@@ -49,7 +49,7 @@ export function createWikiTools(context: WikiToolContext) {
           return { query, matchCount: 0, matches: [], unavailable: true };
         }
 
-        const spaces = await readableSpaceIds({
+        const scope = await readableWikiScope({
           organizationId: context.organization._id,
           userId: context.user.id,
           isOrgManager:
@@ -58,7 +58,8 @@ export function createWikiTools(context: WikiToolContext) {
         });
         const matches = await searchWikiKnowledge({
           organizationId: context.organization._id.toString(),
-          spaceIds: spaces.strings,
+          spaceIds: scope.spaces.strings,
+          pageIds: scope.shared.strings,
           query,
           limit,
         });

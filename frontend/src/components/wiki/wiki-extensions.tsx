@@ -1,16 +1,13 @@
 import { createContext, forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState } from "react"
 import {
   Extension,
-  Node,
   NodeViewContent,
   NodeViewWrapper,
   ReactNodeViewRenderer,
   ReactRenderer,
-  mergeAttributes,
   type Content,
   type NodeViewProps,
 } from "@tiptap/react"
-import Image from "@tiptap/extension-image"
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion"
 import { PluginKey, type Transaction } from "@tiptap/pm/state"
 import {
@@ -29,6 +26,15 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+
+import {
+  AttachmentChipBase,
+  CalloutBase,
+  RecordChipBase,
+  WikiImageBase,
+  WikiPageLinkBase,
+  type CalloutVariant,
+} from "@inboundr/wiki-schema"
 
 import { createSuggestionPopup, type SuggestionPopup } from "@/components/editor/suggestion-popup"
 import { downloadEditorFile, resolveEditorFileUrl } from "@/lib/editor-files"
@@ -57,15 +63,6 @@ export const WikiEditorContext = createContext<WikiEditorContextValue>({
   openPage: () => {},
   openRecord: () => {},
 })
-
-function dataAttribute(name: string, attributeName: string) {
-  return {
-    default: null as string | null,
-    parseHTML: (element: HTMLElement) => element.getAttribute(name),
-    renderHTML: (attributes: Record<string, unknown>) =>
-      attributes[attributeName] ? { [name]: String(attributes[attributeName]) } : {},
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Page links: <span data-type="wiki-page" data-page-id data-label>
@@ -116,36 +113,7 @@ function WikiPageLinkView({ node }: NodeViewProps) {
   )
 }
 
-export const WikiPageLink = Node.create({
-  name: "wikiPageLink",
-  group: "inline",
-  inline: true,
-  atom: true,
-  selectable: true,
-
-  addAttributes() {
-    return {
-      pageId: dataAttribute("data-page-id", "pageId"),
-      label: dataAttribute("data-label", "label"),
-    }
-  },
-
-  parseHTML() {
-    return [{ tag: 'span[data-type="wiki-page"]' }]
-  },
-
-  renderHTML({ node, HTMLAttributes }) {
-    return [
-      "span",
-      mergeAttributes({ "data-type": "wiki-page" }, HTMLAttributes),
-      String(node.attrs.label || "Untitled"),
-    ]
-  },
-
-  renderText({ node }) {
-    return String(node.attrs.label || "Untitled")
-  },
-
+export const WikiPageLink = WikiPageLinkBase.extend({
   addNodeView() {
     return ReactNodeViewRenderer(WikiPageLinkView, { as: "span" })
   },
@@ -184,37 +152,7 @@ function RecordChipView({ node }: NodeViewProps) {
   )
 }
 
-export const RecordChip = Node.create({
-  name: "recordChip",
-  group: "inline",
-  inline: true,
-  atom: true,
-  selectable: true,
-
-  addAttributes() {
-    return {
-      recordType: dataAttribute("data-record-type", "recordType"),
-      recordId: dataAttribute("data-record-id", "recordId"),
-      label: dataAttribute("data-label", "label"),
-    }
-  },
-
-  parseHTML() {
-    return [{ tag: 'span[data-type="record"]' }]
-  },
-
-  renderHTML({ node, HTMLAttributes }) {
-    return [
-      "span",
-      mergeAttributes({ "data-type": "record" }, HTMLAttributes),
-      String(node.attrs.label || "Record"),
-    ]
-  },
-
-  renderText({ node }) {
-    return String(node.attrs.label || "Record")
-  },
-
+export const RecordChip = RecordChipBase.extend({
   addNodeView() {
     return ReactNodeViewRenderer(RecordChipView, { as: "span" })
   },
@@ -258,38 +196,7 @@ function AttachmentChipView({ node }: NodeViewProps) {
   )
 }
 
-export const AttachmentChip = Node.create({
-  name: "attachmentChip",
-  group: "inline",
-  inline: true,
-  atom: true,
-  selectable: true,
-
-  addAttributes() {
-    return {
-      fileKey: dataAttribute("data-key", "fileKey"),
-      label: dataAttribute("data-label", "label"),
-      size: dataAttribute("data-size", "size"),
-      contentType: dataAttribute("data-content-type", "contentType"),
-    }
-  },
-
-  parseHTML() {
-    return [{ tag: 'span[data-type="attachment"]' }]
-  },
-
-  renderHTML({ node, HTMLAttributes }) {
-    return [
-      "span",
-      mergeAttributes({ "data-type": "attachment" }, HTMLAttributes),
-      String(node.attrs.label || "File"),
-    ]
-  },
-
-  renderText({ node }) {
-    return String(node.attrs.label || "File")
-  },
-
+export const AttachmentChip = AttachmentChipBase.extend({
   addNodeView() {
     return ReactNodeViewRenderer(AttachmentChipView, { as: "span" })
   },
@@ -334,31 +241,7 @@ function WikiImageView({ node, selected }: NodeViewProps) {
   )
 }
 
-export const WikiImage = Image.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      "data-key": {
-        default: null,
-        parseHTML: (element: HTMLElement) => element.getAttribute("data-key"),
-        renderHTML: (attributes: Record<string, unknown>) =>
-          attributes["data-key"] ? { "data-key": attributes["data-key"] } : {},
-      },
-    }
-  },
-
-  // Stored uploads carry only data-key (no src), so match those too.
-  parseHTML() {
-    return [{ tag: "img[data-key]" }, { tag: 'img[src]:not([src^="data:"])' }]
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    const attributes = mergeAttributes(this.options.HTMLAttributes, HTMLAttributes)
-    // Signed URLs expire: stored HTML references the key, readers resolve it.
-    if (attributes["data-key"]) delete attributes.src
-    return ["img", attributes]
-  },
-
+export const WikiImage = WikiImageBase.extend({
   addNodeView() {
     return ReactNodeViewRenderer(WikiImageView)
   },
@@ -368,7 +251,6 @@ export const WikiImage = Image.extend({
 // Callouts: <div data-type="callout" data-variant>
 // ---------------------------------------------------------------------------
 
-export type CalloutVariant = "info" | "warning" | "success" | "danger"
 
 const CALLOUT_VARIANTS: Array<{ variant: CalloutVariant; icon: LucideIcon; label: string }> = [
   { variant: "info", icon: InfoIcon, label: "Info" },
@@ -402,49 +284,7 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
   )
 }
 
-declare module "@tiptap/core" {
-  interface Commands<ReturnType> {
-    callout: {
-      toggleCallout: (variant?: CalloutVariant) => ReturnType
-    }
-  }
-}
-
-export const Callout = Node.create({
-  name: "callout",
-  group: "block",
-  content: "block+",
-  defining: true,
-
-  addAttributes() {
-    return {
-      variant: {
-        default: "info",
-        parseHTML: (element: HTMLElement) => element.getAttribute("data-variant") || "info",
-        renderHTML: (attributes: Record<string, unknown>) => ({
-          "data-variant": attributes.variant || "info",
-        }),
-      },
-    }
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-type="callout"]' }]
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ["div", mergeAttributes({ "data-type": "callout" }, HTMLAttributes), 0]
-  },
-
-  addCommands() {
-    return {
-      toggleCallout:
-        (variant = "info") =>
-        ({ commands, editor }) =>
-          editor.isActive(this.name) ? commands.lift(this.name) : commands.wrapIn(this.name, { variant }),
-    }
-  },
-
+export const Callout = CalloutBase.extend({
   addNodeView() {
     return ReactNodeViewRenderer(CalloutView)
   },

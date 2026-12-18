@@ -32,6 +32,8 @@ export interface IWikiSpace extends Document {
   visibility: WikiSpaceVisibility;
   orgRole: WikiOrgRole;
   members: IWikiSpaceMember[];
+  /** Whether editors may turn on public (no sign-in) links for pages here. */
+  allowPublicLinks: boolean;
   status: WikiSpaceStatus;
   createdByUserId: string;
   archivedAt: Date | null;
@@ -63,6 +65,7 @@ const wikiSpaceSchema = new Schema<IWikiSpace>(
     visibility: { type: String, enum: WIKI_SPACE_VISIBILITIES, default: "org" },
     orgRole: { type: String, enum: WIKI_ORG_ROLES, default: "editor" },
     members: { type: [wikiSpaceMemberSchema], default: [] },
+    allowPublicLinks: { type: Boolean, default: true },
     status: { type: String, enum: ["active", "archived"], default: "active" },
     createdByUserId: { type: String, required: true },
     archivedAt: { type: Date, default: null },

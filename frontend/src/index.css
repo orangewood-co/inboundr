@@ -1018,3 +1018,50 @@
   border: 0;
   margin: 0;
 }
+
+/* Wiki co-editing: other people's carets and selections */
+.wiki-content .collaboration-carets__caret {
+  position: relative;
+  margin-left: -1px;
+  margin-right: -1px;
+  border-left: 1px solid;
+  border-right: 1px solid;
+  word-break: normal;
+  pointer-events: none;
+}
+
+.wiki-content .collaboration-carets__label {
+  position: absolute;
+  top: -1.4em;
+  left: -1px;
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px 3px 3px 0;
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: normal;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.wiki-content .ProseMirror-yjs-selection {
+  opacity: 0.35;
+}
+
+/* Wiki block drag handle */
+.wiki-drag-handle {
+  transition: opacity 120ms ease;
+}
+
+.wiki-drag-handle[data-dragging="true"],
+.wiki-drag-handle:hover {
+  opacity: 1;
+}
+
+/* Wiki inline comments: the page view highlights anchors of open discussions
+   (resolved or unknown ones read as plain text). */
+.wiki-content {
+  --wiki-comment-bg: color-mix(in oklab, #fcd34d 35%, transparent);
+  --wiki-comment-border: color-mix(in oklab, #f59e0b 70%, transparent);
+  --wiki-comment-active-bg: color-mix(in oklab, #fbbf24 60%, transparent);
+}

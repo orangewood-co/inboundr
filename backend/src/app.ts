@@ -19,6 +19,7 @@ import publicLinksRouter from "./routes/public-links.route";
 import uploadsRouter from "./routes/uploads.route";
 import driveRouter from "./routes/drive.route";
 import publicDriveRouter from "./routes/public-drive.route";
+import publicWikiRouter from "./routes/public-wiki.route";
 import statsRouter from "./routes/stats.route";
 import digestRouter from "./routes/digest.route";
 import dashboardLayoutRouter from "./routes/dashboard-layout.route";
@@ -77,9 +78,11 @@ import { startDigestCron } from "./jobs/digest-cron";
 import { startEmailReconciliationCron } from "./jobs/email-reconciliation-cron";
 import { startPaymentReminderCron } from "./jobs/payment-reminder-cron";
 import { startCrmActivityReminderCron } from "./jobs/crm-activity-reminder-cron";
+import { startWikiVerificationCron } from "./jobs/wiki-verification-cron";
 import { startRecruitmentRankingWorker } from "./services/recruitment-ranking.service";
 import { startRecruitmentAcknowledgementWorker } from "./services/recruitment-acknowledgement.service";
 import { backfillRFQThreadIds } from "./services/rfq.service";
+import { flushWikiCollabDocuments } from "./services/wiki-collab.service";
 import { startWikiIndexSweeper, stopWikiIndexSweeper } from "./services/wiki-index.service";
 
 const app: Application = express();
@@ -158,6 +161,7 @@ app.use("/api/v1/notifications", notificationRouter);
 app.use("/api/v1/og", publicReadLimiter, ogRouter);
 app.use("/api/v1/public/forms", publicFormsRouter);
 app.use("/api/v1/public/drive", publicDriveRouter);
+app.use("/api/v1/public/wiki", publicWikiRouter);
 app.use("/api/v1/public/attendance", publicAttendanceRouter);
 app.use("/api/v1/public/support", publicSupportRouter);
 app.use("/api/v1/public/recruitment", publicRecruitmentRouter);
@@ -209,6 +213,7 @@ export async function initializeServices(): Promise<void> {
   startPaymentReminderCron();
   startCrmActivityReminderCron();
   startCallRecordingCron();
+  startWikiVerificationCron();
   startRecruitmentRankingWorker();
   startRecruitmentAcknowledgementWorker();
   startWikiIndexSweeper();
@@ -218,6 +223,8 @@ async function shutdown(): Promise<void> {
   console.log("Shutting down...");
   stopWatchRenewal();
   stopWikiIndexSweeper();
+  // Save what people were typing in open Wiki pages before the DB goes away.
+  await flushWikiCollabDocuments().catch((err) => console.error("Failed to flush Wiki documents:", err));
   await Promise.allSettled([disconnectDB(), closePostgresPool()]);
   process.exit(0);
 }

@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
 import { useSession } from "@/lib/auth-client"
 import { organizationMembersQueryOptions } from "@/lib/queries/organization-members"
 import { cn, getAvatarColor } from "@/lib/utils"
@@ -79,6 +80,7 @@ export function WikiSpaceDialog({
   const [visibility, setVisibility] = useState<WikiSpaceVisibility>("org")
   const [orgRole, setOrgRole] = useState<"viewer" | "editor">("editor")
   const [members, setMembers] = useState<WikiSpaceMember[]>([])
+  const [allowPublicLinks, setAllowPublicLinks] = useState(true)
   const [saving, setSaving] = useState(false)
   const [archiving, setArchiving] = useState(false)
   const [memberSearch, setMemberSearch] = useState("")
@@ -94,6 +96,7 @@ export function WikiSpaceDialog({
     setIcon(space?.icon ?? null)
     setVisibility(space?.visibility ?? "org")
     setOrgRole(space?.orgRole ?? "editor")
+    setAllowPublicLinks(space?.allowPublicLinks ?? true)
     setMembers(space?.members ?? (currentUserId ? [{ userId: currentUserId, role: "admin" }] : []))
     setMemberSearch("")
   }, [open, space, currentUserId])
@@ -141,6 +144,7 @@ export function WikiSpaceDialog({
         name: trimmed,
         description: description.trim() || null,
         icon,
+        allowPublicLinks,
         ...(isPersonal ? {} : { visibility, orgRole, members }),
       }
       const result = space ? await updateWikiSpace(space.id, payload) : await createWikiSpace(payload)
@@ -388,6 +392,22 @@ export function WikiSpaceDialog({
                 </Field>
               </>
             )}
+
+            <Field className="flex-row items-start gap-3">
+              <div className="flex-1 space-y-1">
+                <FieldLabel htmlFor="wiki-space-public-links">Allow public links</FieldLabel>
+                <FieldDescription>
+                  Editors can share pages with anyone through a read-only link. Turning this off stops every
+                  existing link in the space.
+                </FieldDescription>
+              </div>
+              <Switch
+                id="wiki-space-public-links"
+                checked={allowPublicLinks}
+                disabled={!canAdminister}
+                onCheckedChange={setAllowPublicLinks}
+              />
+            </Field>
           </FieldGroup>
         </div>
 

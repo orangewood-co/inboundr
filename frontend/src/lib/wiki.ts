@@ -24,11 +24,25 @@ export interface WikiSpace {
   visibility: WikiSpaceVisibility
   orgRole: "viewer" | "editor"
   members: WikiSpaceMember[]
+  /** Editors may turn on public links for pages here. */
+  allowPublicLinks: boolean
   role: WikiRole
   createdByUserId: string
   createdAt: string
   updatedAt: string
 }
+
+export interface WikiVerification {
+  ownerUserId: string
+  verifiedAt: string | null
+  verifiedByUserId: string | null
+  /** Days a verification lasts; null means it never expires. */
+  intervalDays: number | null
+  expiresAt: string | null
+  state: "verified" | "expired"
+}
+
+export const WIKI_VERIFICATION_INTERVALS = [7, 30, 90, 180, 365] as const
 
 export interface WikiPageSummary {
   id: string
@@ -48,6 +62,7 @@ export interface WikiPage extends WikiPageSummary {
   createdByUserId: string
   createdAt: string
   updatedAt: string
+  verification: WikiVerification | null
 }
 
 export interface WikiUser {
@@ -64,16 +79,38 @@ export interface WikiLinkedPage {
   state: "active" | "trashed" | "restricted" | "missing"
 }
 
+export type WikiShareRole = "viewer" | "editor"
+
+export interface WikiSharedPageSummary extends WikiPageSummary {
+  /** Top of a shared tree (its parent isn't shared with the user). */
+  isRoot: boolean
+  role: WikiShareRole
+}
+
 export interface WikiNavigation {
   spaces: WikiSpace[]
+  /** Pages in the spaces above. */
   pages: WikiPageSummary[]
+  /** Pages shared with the user outside those spaces ("Shared with Me"). */
+  shared: { pages: WikiSharedPageSummary[] }
   favoritePageIds: string[]
   recentPageIds: string[]
+}
+
+/** Space pages and pages shared with the user, for lookups by id. */
+export function allNavigationPages(navigation: WikiNavigation | undefined): WikiPageSummary[] {
+  if (!navigation) return []
+  return navigation.shared.pages.length > 0 ? [...navigation.pages, ...navigation.shared.pages] : navigation.pages
 }
 
 export interface WikiPageDetail {
   page: WikiPage
   space: WikiSpace
+  /**
+   * `role` is what the user can do on this page (space role or page share);
+   * `spaceRole` alone decides space actions (move, trash, sharing).
+   */
+  access: { role: WikiRole; spaceRole: WikiRole | null; viaShare: boolean }
   ancestors: Array<{ id: string; title: string; icon: string | null }>
   children: WikiPageSummary[]
   linkedPages: Record<string, WikiLinkedPage>
@@ -133,11 +170,37 @@ export interface WikiTemplate {
   canDelete: boolean
 }
 
-export interface WikiPresenceUser {
-  userId: string
-  editing: boolean
+export interface WikiCommentAttachment {
+  key: string
   name: string
-  image: string | null
+  contentType: string
+  size: number
+}
+
+export interface WikiComment {
+  id: string
+  authorUserId: string
+  bodyHtml: string
+  attachments: WikiCommentAttachment[]
+  createdAt: string
+  editedAt: string | null
+}
+
+export interface WikiCommentThread {
+  id: string
+  quote: string
+  resolved: boolean
+  resolvedAt: string | null
+  resolvedByUserId: string | null
+  createdByUserId: string
+  createdAt: string
+  lastActivityAt: string
+  comments: WikiComment[]
+}
+
+export interface WikiCommentInput {
+  bodyHtml: string
+  attachments: WikiCommentAttachment[]
 }
 
 /** Any non-2xx response from the Wiki API. */
@@ -197,6 +260,7 @@ export const wikiKeys = {
   templates: ["wiki", "templates"] as const,
   references: (type: WikiRecordType, id: string) => ["wiki", "references", type, id] as const,
   search: (query: string) => ["wiki", "search", query] as const,
+  comments: (pageId: string) => ["wiki", "comments", pageId] as const,
 }
 
 export const wikiNavigationQueryOptions = queryOptions({
@@ -302,6 +366,7 @@ export interface WikiSpacePayload {
   visibility?: WikiSpaceVisibility
   orgRole?: "viewer" | "editor"
   members?: WikiSpaceMember[]
+  allowPublicLinks?: boolean
 }
 
 export function createWikiSpace(payload: WikiSpacePayload) {
@@ -379,17 +444,6 @@ export function setWikiFavorite(pageId: string, favorite: boolean) {
   })
 }
 
-export function sendWikiPresence(pageId: string, editing: boolean) {
-  return api<{ revision: number; others: WikiPresenceUser[] }>(`/pages/${pageId}/presence`, {
-    method: "POST",
-    ...json({ editing }),
-  })
-}
-
-export function leaveWikiPresence(pageId: string) {
-  return api<{ ok: boolean }>(`/pages/${pageId}/presence`, { method: "DELETE", keepalive: true })
-}
-
 export function createWikiTemplate(payload: { pageId: string; name: string; description?: string }) {
   return api<{ template: { id: string; name: string } }>("/templates", {
     method: "POST",
@@ -457,4 +511,196 @@ export function recordUrl(type: WikiRecordType, id: string, label: string): stri
     case "product":
       return `/products?search=${encodeURIComponent(label)}`
   }
+}
+
+// ---------------------------------------------------------------------------
+// Comments
+// ---------------------------------------------------------------------------
+
+type WikiThreadResponse = { thread: WikiCommentThread; users: WikiUserDirectory }
+
+export const wikiCommentsQueryOptions = (pageId: string) =>
+  queryOptions({
+    queryKey: wikiKeys.comments(pageId),
+    queryFn: () =>
+      api<{ threads: WikiCommentThread[]; users: WikiUserDirectory }>(`/pages/${pageId}/comments`),
+    staleTime: 30_000,
+  })
+
+/** A new 24-hex id, so the editor can anchor a thread before it's saved. */
+export function newWikiCommentId() {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  // Leading timestamp, like a Mongo ObjectId, keeps ids roughly time-ordered.
+  const seconds = Math.floor(Date.now() / 1000)
+  bytes[0] = (seconds >>> 24) & 0xff
+  bytes[1] = (seconds >>> 16) & 0xff
+  bytes[2] = (seconds >>> 8) & 0xff
+  bytes[3] = seconds & 0xff
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+export function createWikiCommentThread(
+  pageId: string,
+  payload: WikiCommentInput & { threadId: string; quote: string }
+) {
+  return api<WikiThreadResponse>(`/pages/${pageId}/comments`, { method: "POST", ...json(payload) })
+}
+
+export function replyToWikiComment(pageId: string, threadId: string, payload: WikiCommentInput) {
+  return api<WikiThreadResponse>(`/pages/${pageId}/comments/${threadId}/replies`, {
+    method: "POST",
+    ...json(payload),
+  })
+}
+
+export function updateWikiComment(pageId: string, threadId: string, commentId: string, payload: WikiCommentInput) {
+  return api<WikiThreadResponse>(`/pages/${pageId}/comments/${threadId}/replies/${commentId}`, {
+    method: "PUT",
+    ...json(payload),
+  })
+}
+
+export function deleteWikiComment(pageId: string, threadId: string, commentId: string) {
+  return api<{ threadDeleted: boolean } & Partial<WikiThreadResponse>>(
+    `/pages/${pageId}/comments/${threadId}/replies/${commentId}`,
+    { method: "DELETE" }
+  )
+}
+
+export function resolveWikiCommentThread(pageId: string, threadId: string, resolved: boolean) {
+  return api<WikiThreadResponse>(`/pages/${pageId}/comments/${threadId}/resolve`, {
+    method: "POST",
+    ...json({ resolved }),
+  })
+}
+
+export function deleteWikiCommentThread(pageId: string, threadId: string) {
+  return api<{ deleted: boolean }>(`/pages/${pageId}/comments/${threadId}`, { method: "DELETE" })
+}
+
+// ---------------------------------------------------------------------------
+// Sharing
+// ---------------------------------------------------------------------------
+
+export interface WikiPageSharing {
+  canManage: boolean
+  space: {
+    name: string | null
+    kind: WikiSpaceKind
+    visibility: WikiSpaceVisibility
+    orgRole: "viewer" | "editor"
+    allowPublicLinks: boolean
+  }
+  shares: Array<{ userId: string; role: WikiShareRole; sharedByUserId: string; sharedAt: string }>
+  inherited: Array<{ userId: string; role: WikiShareRole; pageId: string; pageTitle: string }>
+  publicLink: { enabled: boolean; path: string | null }
+  users: WikiUserDirectory
+}
+
+export const wikiSharingQueryOptions = (pageId: string) =>
+  queryOptions({
+    queryKey: [...wikiKeys.page(pageId), "sharing"] as const,
+    queryFn: () => api<WikiPageSharing>(`/pages/${pageId}/sharing`),
+  })
+
+export function setWikiPageShare(pageId: string, userId: string, role: WikiShareRole | null) {
+  return api<WikiPageSharing>(`/pages/${pageId}/sharing/people`, { method: "PUT", ...json({ userId, role }) })
+}
+
+export function setWikiPublicLink(pageId: string, payload: { enabled: boolean; reset?: boolean }) {
+  return api<WikiPageSharing>(`/pages/${pageId}/sharing/public`, { method: "PUT", ...json(payload) })
+}
+
+// ---------------------------------------------------------------------------
+// Verification
+// ---------------------------------------------------------------------------
+
+export interface WikiVerificationResult {
+  verification: WikiVerification | null
+  users: WikiUserDirectory
+}
+
+/** Verifies the page now; owner and interval are optional changes. */
+export function verifyWikiPage(pageId: string, payload: { ownerUserId?: string; intervalDays?: number | null } = {}) {
+  return api<WikiVerificationResult>(`/pages/${pageId}/verification`, { method: "PUT", ...json(payload) })
+}
+
+export function removeWikiPageVerification(pageId: string) {
+  return api<WikiVerificationResult>(`/pages/${pageId}/verification`, { method: "DELETE" })
+}
+
+export interface WikiReviewPage extends WikiPageSummary {
+  verification: WikiVerification | null
+}
+
+export const wikiReviewQueryOptions = queryOptions({
+  queryKey: [...wikiKeys.all, "review"] as const,
+  queryFn: () => api<{ pages: WikiReviewPage[]; users?: WikiUserDirectory }>("/verification/review"),
+  staleTime: 60_000,
+})
+
+// ---------------------------------------------------------------------------
+// AI
+// ---------------------------------------------------------------------------
+
+export type WikiAiAction =
+  | "summarize"
+  | "improve"
+  | "shorter"
+  | "longer"
+  | "fix"
+  | "simplify"
+  | "professional"
+  | "casual"
+  | "action-items"
+  | "continue"
+  | "draft"
+  | "custom"
+  | "ask"
+
+/**
+ * Runs an AI action on a page, calling `onText` with the full Markdown so far
+ * as it streams. Resolves with the final text.
+ */
+export async function streamWikiAi(
+  pageId: string,
+  payload: { action: WikiAiAction; selection?: string; before?: string; prompt?: string },
+  onText: (text: string) => void,
+  signal?: AbortSignal
+): Promise<string> {
+  const response = await fetch(`${API_BASE}/pages/${pageId}/ai`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  if (!response.ok || !response.body) {
+    const data = await response.json().catch(() => ({}))
+    throw new WikiApiError(data?.error || "AI is unavailable right now", response.status)
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    text += decoder.decode(value, { stream: true })
+    onText(text)
+  }
+  text += decoder.decode()
+  onText(text)
+  return text
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+export function importWikiPages(payload: { key: string; fileName: string; spaceId: string; parentId: string | null }) {
+  return api<{ imported: number; rootPageIds: string[]; skipped: string[] }>("/import", {
+    method: "POST",
+    ...json(payload),
+  })
 }

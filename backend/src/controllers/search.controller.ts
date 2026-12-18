@@ -19,7 +19,12 @@ import { getPostgresPool } from "../db/postgres";
 import { WikiPage } from "../models/wiki-page.model";
 import { hasEffectiveFeature } from "../services/entitlement.service";
 import { getEmployeeAccessState } from "../services/employee-access.service";
-import { readableSpaceIds, wikiAccessContext } from "../services/wiki-access.service";
+import {
+  readablePageClause,
+  readableWikiScope,
+  scopeIsEmpty,
+  wikiAccessContext,
+} from "../services/wiki-access.service";
 import type { Product } from "../types";
 
 type SearchType =
@@ -541,15 +546,14 @@ async function searchWikiPages(
   });
   if (!access.enabled || (access.restricted && !access.allowedModules.includes("wiki"))) return [];
 
-  const spaces = await readableSpaceIds(wikiAccessContext(orgReq));
-  if (spaces.objectIds.length === 0) return [];
+  const scope = await readableWikiScope(wikiAccessContext(orgReq));
+  if (scopeIsEmpty(scope)) return [];
 
   const regex = new RegExp(escapeRegex(query), "i");
   const pages = await WikiPage.find({
     organizationId: orgReq.organization._id,
-    spaceId: { $in: spaces.objectIds },
     status: "active",
-    $or: [{ title: regex }, { contentText: regex }],
+    $and: [readablePageClause(scope), { $or: [{ title: regex }, { contentText: regex }] }],
   })
     .select("title icon contentText lastEditedAt")
     .sort({ lastEditedAt: -1 })
