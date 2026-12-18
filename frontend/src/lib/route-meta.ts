@@ -45,6 +45,7 @@ export const ROUTE_LABELS: Record<string, string> = {
   "/settings": "Settings",
   "/support": "Support",
   "/workflows": "Workflows",
+  "/wiki": "Wiki",
   "/assets": "Assets",
   "/service": "Service",
   "/service/new": "New Service Request",
@@ -69,6 +70,7 @@ const DYNAMIC_TITLES: Array<{ match: (pathname: string) => boolean; title: strin
   { match: (p) => p.startsWith("/service/"), title: "Service Request" },
   { match: (p) => p.startsWith("/invite/"), title: "Invitation" },
   { match: (p) => p.startsWith("/workflows/"), title: "Workflow Editor" },
+  { match: (p) => p.startsWith("/wiki/"), title: "Wiki" },
 ]
 
 /** Browser tab title for a pathname, e.g. "Invoices - Inboundr". */

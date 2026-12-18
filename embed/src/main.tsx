@@ -8,6 +8,7 @@ import FormPage from "./pages/form-page"
 import LinkPage from "./pages/link-page"
 import NotFound from "./pages/not-found"
 import SupportPage from "./pages/support-page"
+import WikiPublicPage from "./pages/wiki-page"
 import CareersPage from "./pages/careers-page"
 
 const path = window.location.pathname.replace(/\/+$/, "")
@@ -17,6 +18,7 @@ const formMatch = path.match(/^\/form\/(.+)$/)
 const linkMatch = path.match(/^\/l\/(.+)$/)
 const attendanceMatch = path.match(/^\/attendance\/(.+)$/)
 const driveMatch = path.match(/^\/d\/(.+)$/)
+const wikiMatch = path.match(/^\/w\/([A-Za-z0-9_-]+)$/)
 const supportMatch = path.match(/^\/support\/(.+)$/)
 const careersMatch = path.match(/^\/careers\/([^/]+)(?:\/(?:jobs\/)?([^/]+))?$/)
 
@@ -43,6 +45,8 @@ if (careersMatch) {
   page = <LinkPage code={linkMatch[1]} />
 } else if (driveMatch) {
   page = <DriveSharePage token={driveMatch[1]} />
+} else if (wikiMatch) {
+  page = <WikiPublicPage token={wikiMatch[1]} />
 } else {
   page = <NotFound />
 }

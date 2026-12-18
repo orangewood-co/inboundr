@@ -16,6 +16,15 @@ import {
 import { canRoleView, getEffectiveDriveRole } from "../services/drive-access.service";
 import type { AuthenticatedRequest, OrganizationRequest } from "../middleware/auth.middleware";
 import { getPostgresPool } from "../db/postgres";
+import { WikiPage } from "../models/wiki-page.model";
+import { hasEffectiveFeature } from "../services/entitlement.service";
+import { getEmployeeAccessState } from "../services/employee-access.service";
+import {
+  readablePageClause,
+  readableWikiScope,
+  scopeIsEmpty,
+  wikiAccessContext,
+} from "../services/wiki-access.service";
 import type { Product } from "../types";
 
 type SearchType =
@@ -29,7 +38,8 @@ type SearchType =
   | "ticket"
   | "form"
   | "link"
-  | "driveFile";
+  | "driveFile"
+  | "wikiPage";
 
 type SearchResult = {
   type: SearchType;
@@ -523,6 +533,51 @@ async function searchDriveFiles(
   return results;
 }
 
+async function searchWikiPages(
+  orgReq: OrganizationRequest,
+  query: string,
+  limit: number
+): Promise<SearchResult[]> {
+  if (!hasEffectiveFeature(orgReq.organization, "wiki")) return [];
+  const access = await getEmployeeAccessState({
+    organizationId: orgReq.organization._id,
+    organizationMemberId: orgReq.organizationMembership?._id ?? null,
+    role: orgReq.organizationMembership.role,
+  });
+  if (!access.enabled || (access.restricted && !access.allowedModules.includes("wiki"))) return [];
+
+  const scope = await readableWikiScope(wikiAccessContext(orgReq));
+  if (scopeIsEmpty(scope)) return [];
+
+  const regex = new RegExp(escapeRegex(query), "i");
+  const pages = await WikiPage.find({
+    organizationId: orgReq.organization._id,
+    status: "active",
+    $and: [readablePageClause(scope), { $or: [{ title: regex }, { contentText: regex }] }],
+  })
+    .select("title icon contentText lastEditedAt")
+    .sort({ lastEditedAt: -1 })
+    .limit(limit)
+    .lean();
+
+  return pages.map((page) => {
+    const text = page.contentText.replace(/\s+/g, " ").trim();
+    const index = text.toLowerCase().indexOf(query.toLowerCase());
+    const excerpt = index >= 0 ? text.slice(Math.max(0, index - 40), index + query.length + 80) : text.slice(0, 120);
+    return {
+      type: "wikiPage" as const,
+      id: page._id.toString(),
+      title: page.title || "Untitled",
+      subtitle: excerpt,
+      metadata: {
+        icon: page.icon ?? null,
+        lastEditedAt: page.lastEditedAt ? page.lastEditedAt.toISOString() : null,
+      },
+      url: `/wiki/${page._id.toString()}`,
+    };
+  });
+}
+
 function formatFileSize(size: number | null | undefined): string | null {
   if (!size || size <= 0) return null;
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -558,6 +613,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
           forms: [],
           links: [],
           driveFiles: [],
+          wikiPages: [],
         },
         total: 0,
       });
@@ -578,6 +634,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       forms,
       links,
       driveFiles,
+      wikiPages,
     ] = await Promise.all([
       searchCustomers(organizationObjectId, query, limit),
       searchProducts(organizationId, query, limit),
@@ -590,6 +647,10 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       searchForms(organizationObjectId, query, limit),
       searchLinks(organizationObjectId, query, limit),
       searchDriveFiles(orgReq, query, limit),
+      searchWikiPages(orgReq, query, limit).catch((err) => {
+        console.error("Wiki search failed:", err);
+        return [] as SearchResult[];
+      }),
     ]);
 
     const results = {
@@ -604,6 +665,7 @@ export const globalSearch = async (req: Request, res: Response): Promise<void> =
       forms,
       links,
       driveFiles,
+      wikiPages,
     };
 
     res.json({

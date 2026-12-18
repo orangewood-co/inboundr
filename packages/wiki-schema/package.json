@@ -1,0 +1,20 @@
+{
+  "name": "@inboundr/wiki-schema",
+  "private": true,
+  "type": "module",
+  "description": "The Wiki document schema (TipTap nodes and marks), shared by the browser editor and the collaboration server.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tiptap/core": "3.29.1",
+    "@tiptap/extension-details": "3.29.1",
+    "@tiptap/extension-highlight": "3.29.1",
+    "@tiptap/extension-image": "3.29.1",
+    "@tiptap/extension-list": "3.29.1",
+    "@tiptap/extension-mention": "3.29.1",
+    "@tiptap/extension-table": "3.29.1",
+    "@tiptap/pm": "3.29.1",
+    "@tiptap/starter-kit": "3.29.1"
+  }
+}

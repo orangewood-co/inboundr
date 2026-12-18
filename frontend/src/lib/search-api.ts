@@ -7,6 +7,7 @@ import {
   FolderKanbanIcon,
   LifeBuoyIcon,
   LinkIcon,
+  NotebookTextIcon,
   PackageIcon,
   ReceiptIcon,
   UsersIcon,
@@ -29,6 +30,7 @@ export type SearchResultType =
   | "form"
   | "link"
   | "driveFile"
+  | "wikiPage"
 
 export interface SearchResult {
   type: SearchResultType
@@ -51,6 +53,7 @@ export type SearchGroupKey =
   | "forms"
   | "links"
   | "driveFiles"
+  | "wikiPages"
 
 export interface SearchResponse {
   query: string
@@ -77,6 +80,7 @@ export const SEARCH_GROUPS: SearchGroup[] = [
   { key: "forms", label: "Forms", icon: ClipboardIcon },
   { key: "links", label: "Links", icon: LinkIcon },
   { key: "driveFiles", label: "Drive Files", icon: FileIcon },
+  { key: "wikiPages", label: "Wiki Pages", icon: NotebookTextIcon },
 ]
 
 export async function fetchGlobalSearch(query: string, limit = 5, signal?: AbortSignal): Promise<SearchResponse> {

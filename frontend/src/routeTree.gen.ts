@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as WorkflowsRouteImport } from './routes/workflows'
+import { Route as WikiRouteImport } from './routes/wiki'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as StatsRouteImport } from './routes/stats'
 import { Route as SettingsRouteImport } from './routes/settings'
@@ -43,6 +44,7 @@ import { Route as LinksIndexRouteImport } from './routes/links.index'
 import { Route as InvoicesIndexRouteImport } from './routes/invoices.index'
 import { Route as FormsIndexRouteImport } from './routes/forms.index'
 import { Route as WorkflowsIdRouteImport } from './routes/workflows_.$id'
+import { Route as WikiPageIdRouteImport } from './routes/wiki_.$pageId'
 import { Route as SupportTicketIdRouteImport } from './routes/support.$ticketId'
 import { Route as ServiceSummaryRouteImport } from './routes/service_.summary'
 import { Route as ServiceNewRouteImport } from './routes/service_.new'
@@ -88,6 +90,11 @@ import { Route as ProjectsIdTasksTaskIdRouteImport } from './routes/projects_.$i
 const WorkflowsRoute = WorkflowsRouteImport.update({
   id: '/workflows',
   path: '/workflows',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WikiRoute = WikiRouteImport.update({
+  id: '/wiki',
+  path: '/wiki',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SupportRoute = SupportRouteImport.update({
@@ -253,6 +260,11 @@ const FormsIndexRoute = FormsIndexRouteImport.update({
 const WorkflowsIdRoute = WorkflowsIdRouteImport.update({
   id: '/workflows_/$id',
   path: '/workflows/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WikiPageIdRoute = WikiPageIdRouteImport.update({
+  id: '/wiki_/$pageId',
+  path: '/wiki/$pageId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SupportTicketIdRoute = SupportTicketIdRouteImport.update({
@@ -492,6 +504,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/stats': typeof StatsRoute
   '/support': typeof SupportRouteWithChildren
+  '/wiki': typeof WikiRoute
   '/workflows': typeof WorkflowsRoute
   '/admin/feedback': typeof AdminFeedbackRouteWithChildren
   '/admin/waitlist': typeof AdminWaitlistRoute
@@ -525,6 +538,7 @@ export interface FileRoutesByFullPath {
   '/service/new': typeof ServiceNewRoute
   '/service/summary': typeof ServiceSummaryRoute
   '/support/$ticketId': typeof SupportTicketIdRoute
+  '/wiki/$pageId': typeof WikiPageIdRoute
   '/workflows/$id': typeof WorkflowsIdRoute
   '/forms/': typeof FormsIndexRoute
   '/invoices/': typeof InvoicesIndexRoute
@@ -565,6 +579,7 @@ export interface FileRoutesByTo {
   '/service': typeof ServiceRoute
   '/settings': typeof SettingsRoute
   '/stats': typeof StatsRoute
+  '/wiki': typeof WikiRoute
   '/workflows': typeof WorkflowsRoute
   '/admin/waitlist': typeof AdminWaitlistRoute
   '/assets/$id': typeof AssetsIdRoute
@@ -597,6 +612,7 @@ export interface FileRoutesByTo {
   '/service/new': typeof ServiceNewRoute
   '/service/summary': typeof ServiceSummaryRoute
   '/support/$ticketId': typeof SupportTicketIdRoute
+  '/wiki/$pageId': typeof WikiPageIdRoute
   '/workflows/$id': typeof WorkflowsIdRoute
   '/forms': typeof FormsIndexRoute
   '/invoices': typeof InvoicesIndexRoute
@@ -642,6 +658,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/stats': typeof StatsRoute
   '/support': typeof SupportRouteWithChildren
+  '/wiki': typeof WikiRoute
   '/workflows': typeof WorkflowsRoute
   '/admin_/feedback': typeof AdminFeedbackRouteWithChildren
   '/admin_/waitlist': typeof AdminWaitlistRoute
@@ -675,6 +692,7 @@ export interface FileRoutesById {
   '/service_/new': typeof ServiceNewRoute
   '/service_/summary': typeof ServiceSummaryRoute
   '/support/$ticketId': typeof SupportTicketIdRoute
+  '/wiki_/$pageId': typeof WikiPageIdRoute
   '/workflows_/$id': typeof WorkflowsIdRoute
   '/forms/': typeof FormsIndexRoute
   '/invoices/': typeof InvoicesIndexRoute
@@ -721,6 +739,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/stats'
     | '/support'
+    | '/wiki'
     | '/workflows'
     | '/admin/feedback'
     | '/admin/waitlist'
@@ -754,6 +773,7 @@ export interface FileRouteTypes {
     | '/service/new'
     | '/service/summary'
     | '/support/$ticketId'
+    | '/wiki/$pageId'
     | '/workflows/$id'
     | '/forms/'
     | '/invoices/'
@@ -794,6 +814,7 @@ export interface FileRouteTypes {
     | '/service'
     | '/settings'
     | '/stats'
+    | '/wiki'
     | '/workflows'
     | '/admin/waitlist'
     | '/assets/$id'
@@ -826,6 +847,7 @@ export interface FileRouteTypes {
     | '/service/new'
     | '/service/summary'
     | '/support/$ticketId'
+    | '/wiki/$pageId'
     | '/workflows/$id'
     | '/forms'
     | '/invoices'
@@ -870,6 +892,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/stats'
     | '/support'
+    | '/wiki'
     | '/workflows'
     | '/admin_/feedback'
     | '/admin_/waitlist'
@@ -903,6 +926,7 @@ export interface FileRouteTypes {
     | '/service_/new'
     | '/service_/summary'
     | '/support/$ticketId'
+    | '/wiki_/$pageId'
     | '/workflows_/$id'
     | '/forms/'
     | '/invoices/'
@@ -948,6 +972,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   StatsRoute: typeof StatsRoute
   SupportRoute: typeof SupportRouteWithChildren
+  WikiRoute: typeof WikiRoute
   WorkflowsRoute: typeof WorkflowsRoute
   AdminFeedbackRoute: typeof AdminFeedbackRouteWithChildren
   AdminWaitlistRoute: typeof AdminWaitlistRoute
@@ -975,6 +1000,7 @@ export interface RootRouteChildren {
   ServiceRequestIdRoute: typeof ServiceRequestIdRoute
   ServiceNewRoute: typeof ServiceNewRoute
   ServiceSummaryRoute: typeof ServiceSummaryRoute
+  WikiPageIdRoute: typeof WikiPageIdRoute
   WorkflowsIdRoute: typeof WorkflowsIdRoute
   AdminOrganizationsIdRoute: typeof AdminOrganizationsIdRoute
   EmployeesAttendanceLogsRoute: typeof EmployeesAttendanceLogsRoute
@@ -992,6 +1018,13 @@ declare module '@tanstack/react-router' {
       path: '/workflows'
       fullPath: '/workflows'
       preLoaderRoute: typeof WorkflowsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wiki': {
+      id: '/wiki'
+      path: '/wiki'
+      fullPath: '/wiki'
+      preLoaderRoute: typeof WikiRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/support': {
@@ -1223,6 +1256,13 @@ declare module '@tanstack/react-router' {
       path: '/workflows/$id'
       fullPath: '/workflows/$id'
       preLoaderRoute: typeof WorkflowsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/wiki_/$pageId': {
+      id: '/wiki_/$pageId'
+      path: '/wiki/$pageId'
+      fullPath: '/wiki/$pageId'
+      preLoaderRoute: typeof WikiPageIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/support/$ticketId': {
@@ -1613,6 +1653,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   StatsRoute: StatsRoute,
   SupportRoute: SupportRouteWithChildren,
+  WikiRoute: WikiRoute,
   WorkflowsRoute: WorkflowsRoute,
   AdminFeedbackRoute: AdminFeedbackRouteWithChildren,
   AdminWaitlistRoute: AdminWaitlistRoute,
@@ -1640,6 +1681,7 @@ const rootRouteChildren: RootRouteChildren = {
   ServiceRequestIdRoute: ServiceRequestIdRoute,
   ServiceNewRoute: ServiceNewRoute,
   ServiceSummaryRoute: ServiceSummaryRoute,
+  WikiPageIdRoute: WikiPageIdRoute,
   WorkflowsIdRoute: WorkflowsIdRoute,
   AdminOrganizationsIdRoute: AdminOrganizationsIdRoute,
   EmployeesAttendanceLogsRoute: EmployeesAttendanceLogsRoute,

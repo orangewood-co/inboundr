@@ -544,3 +544,524 @@
 .rich-note-content span[data-type="form-link"].ProseMirror-selectednode {
   outline: 2px solid var(--primary);
 }
+
+/* ---------------------------------------------------------------------------
+   Wiki pages (editor and read-only previews share this)
+   --------------------------------------------------------------------------- */
+
+.wiki-content {
+  font-size: 1rem;
+  line-height: 1.7;
+  color: var(--foreground);
+  word-wrap: break-word;
+}
+
+.wiki-content > * + * {
+  margin-top: 0.6em;
+}
+
+.wiki-content p {
+  margin: 0;
+}
+
+.wiki-content h1,
+.wiki-content h2,
+.wiki-content h3 {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.wiki-content h1 {
+  margin-top: 1.6em;
+  font-size: 1.75em;
+}
+
+.wiki-content h2 {
+  margin-top: 1.4em;
+  font-size: 1.4em;
+}
+
+.wiki-content h3 {
+  margin-top: 1.2em;
+  font-size: 1.15em;
+}
+
+.wiki-content > :first-child {
+  margin-top: 0;
+}
+
+.wiki-content ul,
+.wiki-content ol {
+  padding-left: 1.5rem;
+}
+
+.wiki-content ul {
+  list-style: disc;
+}
+
+.wiki-content ol {
+  list-style: decimal;
+}
+
+.wiki-content li > p {
+  margin: 0;
+}
+
+.wiki-content li + li {
+  margin-top: 0.15em;
+}
+
+.wiki-content a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--primary) 40%, transparent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.wiki-content a:hover {
+  text-decoration-color: var(--primary);
+}
+
+.wiki-content blockquote {
+  padding-left: 1rem;
+  border-left: 3px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.wiki-content mark {
+  border-radius: 0.2em;
+  padding: 0.05em 0.15em;
+  background: color-mix(in oklab, #facc15 45%, transparent);
+  color: inherit;
+}
+
+.wiki-content code {
+  border-radius: 0.3rem;
+  padding: 0.15em 0.35em;
+  background: var(--muted);
+  font-size: 0.875em;
+}
+
+.wiki-content pre {
+  padding: 0.85rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--muted);
+  font-size: 0.875em;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.wiki-content pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.wiki-content hr {
+  margin: 1.5em 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.wiki-content hr.ProseMirror-selectednode {
+  border-top-color: var(--primary);
+}
+
+/* Empty-line hints ("Type / for commands") */
+.wiki-content .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+}
+
+.wiki-content .ProseMirror-gapcursor::after {
+  border-top-color: var(--foreground);
+}
+
+/* --- Checklists --- */
+.wiki-content ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.15rem;
+}
+
+.wiki-content ul[data-type="taskList"] ul[data-type="taskList"] {
+  padding-left: 1.5rem;
+}
+
+.wiki-content li[data-type="taskItem"] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.wiki-content li[data-type="taskItem"] > label {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 1.7em;
+  user-select: none;
+}
+
+.wiki-content li[data-type="taskItem"] > label input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.wiki-content li[data-type="taskItem"] > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.wiki-content li[data-type="taskItem"][data-checked="true"] > div > p {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+/* --- Tables --- */
+.wiki-content .tableWrapper {
+  margin: 1em 0;
+  overflow-x: auto;
+}
+
+.wiki-content table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  overflow: hidden;
+  font-size: 0.925em;
+}
+
+.wiki-content th,
+.wiki-content td {
+  position: relative;
+  min-width: 4rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  vertical-align: top;
+  text-align: left;
+}
+
+.wiki-content th {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.wiki-content th > p,
+.wiki-content td > p {
+  margin: 0;
+}
+
+.wiki-content .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+}
+
+.wiki-content .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: -2px;
+  width: 4px;
+  z-index: 3;
+  pointer-events: none;
+  background: var(--primary);
+}
+
+.wiki-content.resize-cursor,
+.wiki-content .resize-cursor {
+  cursor: col-resize;
+}
+
+/* --- Toggles (TipTap Details node view) --- */
+.wiki-content [data-type="details"] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.wiki-content [data-type="details"] > button {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.7em;
+  border-radius: 0.25rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.wiki-content [data-type="details"] > button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.wiki-content [data-type="details"] > button::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 0.3rem solid transparent;
+  border-bottom: 0.3rem solid transparent;
+  border-left: 0.42rem solid currentColor;
+  transition: transform 150ms ease;
+}
+
+.wiki-content [data-type="details"].is-open > button::before {
+  transform: rotate(90deg);
+}
+
+.wiki-content [data-type="details"] > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.wiki-content [data-type="details"] summary {
+  font-weight: 500;
+  list-style: none;
+}
+
+.wiki-content [data-type="details"] summary::-webkit-details-marker {
+  display: none;
+}
+
+.wiki-content [data-type="detailsContent"] {
+  margin-top: 0.25em;
+}
+
+.wiki-content [data-type="detailsContent"] > * + * {
+  margin-top: 0.5em;
+}
+
+/* --- Callouts --- */
+.wiki-content .wiki-callout {
+  --callout-color: var(--primary);
+  display: flex;
+  gap: 0.6rem;
+  margin: 1em 0;
+  padding: 0.75rem 1rem 0.75rem 0.75rem;
+  border-radius: 0.6rem;
+  border: 1px solid color-mix(in oklab, var(--callout-color) 22%, transparent);
+  background: color-mix(in oklab, var(--callout-color) 7%, transparent);
+}
+
+.wiki-content .wiki-callout[data-variant="warning"] {
+  --callout-color: #d97706;
+}
+
+.wiki-content .wiki-callout[data-variant="success"] {
+  --callout-color: #059669;
+}
+
+.wiki-content .wiki-callout[data-variant="danger"] {
+  --callout-color: #dc2626;
+}
+
+.wiki-content .wiki-callout-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.7em;
+  border-radius: 0.3rem;
+  color: var(--callout-color);
+}
+
+.wiki-content .wiki-callout-icon:not(:disabled) {
+  cursor: pointer;
+}
+
+.wiki-content .wiki-callout-icon:not(:disabled):hover {
+  background: color-mix(in oklab, var(--callout-color) 14%, transparent);
+}
+
+.wiki-content .wiki-callout-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.wiki-content .wiki-callout-body > div > * + * {
+  margin-top: 0.5em;
+}
+
+/* --- Inline chips: page links, records, attachments, mentions --- */
+.wiki-content .wiki-page-link,
+.wiki-content .wiki-record-chip,
+.wiki-content .wiki-attachment-chip,
+.wiki-content span[data-type="drive-file"],
+.wiki-content span[data-type="form-link"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  max-width: 100%;
+  vertical-align: baseline;
+  border-radius: 0.3rem;
+  padding: 0 0.3em;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.wiki-content .wiki-page-link {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--foreground) 25%, transparent);
+  text-underline-offset: 3px;
+}
+
+.wiki-content .wiki-page-link:hover {
+  background: var(--muted);
+}
+
+.wiki-content .wiki-page-link-dead {
+  color: var(--muted-foreground);
+  text-decoration-style: dashed;
+}
+
+.wiki-content .wiki-record-chip,
+.wiki-content .wiki-attachment-chip,
+.wiki-content span[data-type="drive-file"],
+.wiki-content span[data-type="form-link"] {
+  border: 1px solid var(--border);
+  background: var(--muted);
+  padding: 0.02em 0.4em;
+}
+
+.wiki-content .wiki-record-chip:hover,
+.wiki-content .wiki-attachment-chip:hover,
+.wiki-content span[data-type="drive-file"]:hover,
+.wiki-content span[data-type="form-link"]:hover {
+  border-color: color-mix(in oklab, var(--primary) 35%, transparent);
+  background: color-mix(in oklab, var(--primary) 9%, transparent);
+  color: var(--primary);
+}
+
+.wiki-content .wiki-chip-icon {
+  width: 0.9em;
+  height: 0.9em;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.wiki-content .wiki-chip-emoji {
+  font-size: 0.95em;
+  line-height: 1;
+}
+
+.wiki-content .wiki-chip-meta {
+  font-size: 0.8em;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
+.wiki-content span[data-type="mention"] {
+  border-radius: 0.3rem;
+  padding: 0.05em 0.3em;
+  background: color-mix(in oklab, var(--primary) 9%, transparent);
+  color: var(--primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.wiki-content .ProseMirror-selectednode.wiki-page-link,
+.wiki-content .ProseMirror-selectednode.wiki-record-chip,
+.wiki-content .ProseMirror-selectednode.wiki-attachment-chip,
+.wiki-content span[data-type="drive-file"].ProseMirror-selectednode,
+.wiki-content span[data-type="form-link"].ProseMirror-selectednode,
+.wiki-content span[data-type="mention"].ProseMirror-selectednode {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* --- Images --- */
+.wiki-content .wiki-image {
+  margin: 1em 0;
+}
+
+.wiki-content .wiki-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+}
+
+.wiki-content .wiki-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 8rem;
+  border-radius: 0.5rem;
+  border: 1px dashed var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+
+/* ProseMirror's helper image after inline atoms must stay invisible. */
+.wiki-content img.ProseMirror-separator {
+  display: inline;
+  border: 0;
+  margin: 0;
+}
+
+/* Wiki co-editing: other people's carets and selections */
+.wiki-content .collaboration-carets__caret {
+  position: relative;
+  margin-left: -1px;
+  margin-right: -1px;
+  border-left: 1px solid;
+  border-right: 1px solid;
+  word-break: normal;
+  pointer-events: none;
+}
+
+.wiki-content .collaboration-carets__label {
+  position: absolute;
+  top: -1.4em;
+  left: -1px;
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px 3px 3px 0;
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: normal;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.wiki-content .ProseMirror-yjs-selection {
+  opacity: 0.35;
+}
+
+/* Wiki block drag handle */
+.wiki-drag-handle {
+  transition: opacity 120ms ease;
+}
+
+.wiki-drag-handle[data-dragging="true"],
+.wiki-drag-handle:hover {
+  opacity: 1;
+}
+
+/* Wiki inline comments: the page view highlights anchors of open discussions
+   (resolved or unknown ones read as plain text). */
+.wiki-content {
+  --wiki-comment-bg: color-mix(in oklab, #fcd34d 35%, transparent);
+  --wiki-comment-border: color-mix(in oklab, #f59e0b 70%, transparent);
+  --wiki-comment-active-bg: color-mix(in oklab, #fbbf24 60%, transparent);
+}

@@ -19,6 +19,7 @@ import publicLinksRouter from "./routes/public-links.route";
 import uploadsRouter from "./routes/uploads.route";
 import driveRouter from "./routes/drive.route";
 import publicDriveRouter from "./routes/public-drive.route";
+import publicWikiRouter from "./routes/public-wiki.route";
 import statsRouter from "./routes/stats.route";
 import digestRouter from "./routes/digest.route";
 import dashboardLayoutRouter from "./routes/dashboard-layout.route";
@@ -46,6 +47,7 @@ import ogRouter from "./routes/og.route";
 import formShareRouter from "./routes/form-share.route";
 import serviceManagementRouter from "./routes/service-management.route";
 import workflowRouter from "./routes/workflow.route";
+import wikiRouter from "./routes/wiki.route";
 import recruitmentRouter from "./routes/recruitment.route";
 import publicRecruitmentRouter from "./routes/public-recruitment.route";
 import publicWaitlistRouter from "./routes/public-waitlist.route";
@@ -76,9 +78,12 @@ import { startDigestCron } from "./jobs/digest-cron";
 import { startEmailReconciliationCron } from "./jobs/email-reconciliation-cron";
 import { startPaymentReminderCron } from "./jobs/payment-reminder-cron";
 import { startCrmActivityReminderCron } from "./jobs/crm-activity-reminder-cron";
+import { startWikiVerificationCron } from "./jobs/wiki-verification-cron";
 import { startRecruitmentRankingWorker } from "./services/recruitment-ranking.service";
 import { startRecruitmentAcknowledgementWorker } from "./services/recruitment-acknowledgement.service";
 import { backfillRFQThreadIds } from "./services/rfq.service";
+import { flushWikiCollabDocuments } from "./services/wiki-collab.service";
+import { startWikiIndexSweeper, stopWikiIndexSweeper } from "./services/wiki-index.service";
 
 const app: Application = express();
 
@@ -106,6 +111,9 @@ app.use("/api/v1/products/import", express.json({ limit: "1mb" }));
 // Composed replies carry an HTML body, a quoted chain and possibly inline
 // images, which the default 100kb limit rejects with an opaque 413.
 app.use("/api/v1/email", express.json({ limit: "10mb" }));
+// Wiki pages are saved whole (sanitized HTML), so long pages with tables
+// need more than the 100kb default.
+app.use("/api/v1/wiki", express.json({ limit: "2mb" }));
 app.use(express.json());
 
 app.get("/health", (req: Request, res: Response) => {
@@ -125,6 +133,7 @@ app.use("/api/v1/gmail", gmailRouter);
 app.use("/api/v1/products", productsRouter);
 app.use("/api/v1/rfq", rfqRouter);
 app.use("/api/v1/workflows", workflowRouter);
+app.use("/api/v1/wiki", wikiRouter);
 app.use("/api/v1/customers", customerRouter);
 app.use("/api/v1/crm", crmRouter);
 app.use("/api/v1/organization/whatsapp", whatsAppSettingsRouter);
@@ -152,6 +161,7 @@ app.use("/api/v1/notifications", notificationRouter);
 app.use("/api/v1/og", publicReadLimiter, ogRouter);
 app.use("/api/v1/public/forms", publicFormsRouter);
 app.use("/api/v1/public/drive", publicDriveRouter);
+app.use("/api/v1/public/wiki", publicWikiRouter);
 app.use("/api/v1/public/attendance", publicAttendanceRouter);
 app.use("/api/v1/public/support", publicSupportRouter);
 app.use("/api/v1/public/recruitment", publicRecruitmentRouter);
@@ -203,13 +213,18 @@ export async function initializeServices(): Promise<void> {
   startPaymentReminderCron();
   startCrmActivityReminderCron();
   startCallRecordingCron();
+  startWikiVerificationCron();
   startRecruitmentRankingWorker();
   startRecruitmentAcknowledgementWorker();
+  startWikiIndexSweeper();
 }
 
 async function shutdown(): Promise<void> {
   console.log("Shutting down...");
   stopWatchRenewal();
+  stopWikiIndexSweeper();
+  // Save what people were typing in open Wiki pages before the DB goes away.
+  await flushWikiCollabDocuments().catch((err) => console.error("Failed to flush Wiki documents:", err));
   await Promise.allSettled([disconnectDB(), closePostgresPool()]);
   process.exit(0);
 }

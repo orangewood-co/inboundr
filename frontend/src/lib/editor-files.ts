@@ -9,7 +9,7 @@ export interface EditorAttachment {
 }
 
 /** Presign scopes with an editor upload surface behind them. */
-export type EditorUploadScope = "crm" | "projects"
+export type EditorUploadScope = "crm" | "projects" | "wiki"
 
 export const EDITOR_FILE_MAX_SIZE = 15 * 1024 * 1024
 

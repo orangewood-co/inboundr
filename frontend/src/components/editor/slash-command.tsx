@@ -36,19 +36,22 @@ export interface SlashCommandActions {
 
 export interface SlashCommandOptions {
   actions: SlashCommandActions | null
+  /** Replaces the default menu (e.g. the Wiki editor's richer block set). */
+  items: SlashMenuItem[] | null
 }
 
-interface SlashMenuItem {
+export interface SlashMenuItem {
   id: string
   label: string
   description: string
   keywords: string
-  section: "Blocks" | "Insert"
+  /** Menu group heading; items render grouped in first-seen order. */
+  section: string
   icon: LucideIcon
   run: (editor: Editor, actions: SlashCommandActions | null) => void
 }
 
-const SLASH_MENU_ITEMS: SlashMenuItem[] = [
+export const SLASH_MENU_ITEMS: SlashMenuItem[] = [
   {
     id: "text",
     label: "Text",
@@ -189,10 +192,10 @@ const SLASH_MENU_ITEMS: SlashMenuItem[] = [
   },
 ]
 
-function filterSlashItems(query: string): SlashMenuItem[] {
+function filterSlashItems(items: SlashMenuItem[], query: string): SlashMenuItem[] {
   const needle = query.trim().toLowerCase()
-  if (!needle) return SLASH_MENU_ITEMS
-  return SLASH_MENU_ITEMS.filter(
+  if (!needle) return items
+  return items.filter(
     (item) =>
       item.label.toLowerCase().includes(needle) || item.keywords.includes(needle)
   )
@@ -305,17 +308,18 @@ export const SlashCommand = Extension.create<SlashCommandOptions>({
   name: "slashCommand",
 
   addOptions() {
-    return { actions: null }
+    return { actions: null, items: null }
   },
 
   addProseMirrorPlugins() {
     const getActions = () => this.options.actions
+    const menuItems = this.options.items ?? SLASH_MENU_ITEMS
     return [
       Suggestion<SlashMenuItem, SlashMenuItem>({
         editor: this.editor,
         char: "/",
         allowSpaces: false,
-        items: ({ query }) => filterSlashItems(query),
+        items: ({ query }) => filterSlashItems(menuItems, query),
         command: ({ editor, range, props }) => {
           editor.chain().focus().deleteRange(range).run()
           props.run(editor, getActions())

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { EditorContent, useEditor, type AnyExtension, type Editor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
+import { MemberMentionBase } from "@inboundr/wiki-schema"
 import Image from "@tiptap/extension-image"
-import Mention from "@tiptap/extension-mention"
 import {
   BoldIcon,
   ChevronDownIcon,
@@ -71,31 +71,7 @@ const EditorImage = Image.extend({
  * so the server can whitelist exactly that shape, while `data-type` lets
  * TipTap re-parse drafts back into mention nodes.
  */
-const MemberMention = Mention.extend({
-  addAttributes() {
-    const parent = this.parent?.() ?? {}
-    return {
-      ...parent,
-      id: {
-        default: null,
-        parseHTML: (element: HTMLElement) => element.getAttribute("data-user-id"),
-        renderHTML: (attributes: Record<string, unknown>) =>
-          attributes.id ? { "data-user-id": attributes.id } : {},
-      },
-      label: {
-        default: null,
-        parseHTML: (element: HTMLElement) => element.getAttribute("data-label"),
-        renderHTML: (attributes: Record<string, unknown>) =>
-          attributes.label ? { "data-label": attributes.label } : {},
-      },
-      // Single-trigger setup: the "@" char adds nothing to the stored HTML.
-      mentionSuggestionChar: {
-        ...(parent as Record<string, { default?: unknown }>).mentionSuggestionChar,
-        renderHTML: () => ({}),
-      },
-    }
-  },
-})
+export const MemberMention = MemberMentionBase
 
 function collectMentionedUserIds(editor: Editor): string[] {
   const ids = new Set<string>()

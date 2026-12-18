@@ -31,7 +31,7 @@ export type KnowledgeMatch = {
  * Splits text into overlapping chunks, preferring to break on whitespace so
  * chunks stay semantically coherent.
  */
-function chunkText(text: string): string[] {
+export function chunkText(text: string): string[] {
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (!normalized) return [];
 

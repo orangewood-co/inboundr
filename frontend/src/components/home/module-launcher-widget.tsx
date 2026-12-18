@@ -10,6 +10,7 @@ import {
   FolderKanbanIcon,
   HandshakeIcon,
   HardDriveIcon,
+  NotebookTextIcon,
   IdCardIcon,
   InboxIcon,
   LinkIcon,
@@ -46,6 +47,7 @@ const launcherTiles: LauncherTile[] = [
   { title: "Forms", description: "Collect structured responses", url: "/forms", icon: ClipboardListIcon, feature: "forms", module: "forms" },
   { title: "Links", description: "Share and shorten links", url: "/links", icon: LinkIcon, feature: "links", module: "links" },
   { title: "Drive", description: "Store and share files", url: "/drive", icon: HardDriveIcon, feature: "drive", module: "drive" },
+  { title: "Wiki", description: "Write docs, SOPs and notes", url: "/wiki", icon: NotebookTextIcon, feature: "wiki", module: "wiki" },
 ]
 
 export function ModuleLauncherWidget() {

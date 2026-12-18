@@ -518,6 +518,7 @@ const ACCESS_MODULE_OPTIONS: { value: EmployeeAccessModule; label: string }[] = 
   { value: "forms", label: "Forms" },
   { value: "links", label: "Links" },
   { value: "drive", label: "Drive" },
+  { value: "wiki", label: "Wiki" },
   { value: "stats", label: "Stats" },
   { value: "employees", label: "Employees" },
   { value: "projects", label: "Projects" },
