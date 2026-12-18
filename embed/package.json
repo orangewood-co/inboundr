@@ -12,6 +12,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/caveat": "^5.3.1",
+    "@fontsource/great-vibes": "^5.3.1",
+    "@fontsource/homemade-apple": "^5.3.1",
+    "@fontsource/sacramento": "^5.3.1",
     "@tailwindcss/vite": "^4.2.1",
     "libphonenumber-js": "^1.13.7",
     "lucide-react": "^1.7.0",
@@ -19,6 +23,8 @@
     "radix-ui": "^1.4.3",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "react-pdf": "10.4.1",
+    "signature_pad": "^5.1.9",
     "tailwindcss": "^4.2.1"
   },
   "devDependencies": {
