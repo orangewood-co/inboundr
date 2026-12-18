@@ -22,6 +22,7 @@ export type FeatureKey =
   | "service_management"
   | "recruitment"
   | "workflows"
+  | "wiki"
 export type EmployeeAccessModule =
   | "rfq"
   | "inbox"
@@ -40,6 +41,7 @@ export type EmployeeAccessModule =
   | "assets"
   | "service_management"
   | "recruitment"
+  | "wiki"
 
 interface EntitlementState {
   effectiveFeatures: FeatureKey[]
@@ -80,6 +82,7 @@ const DEFAULT_ENTITLEMENTS: EntitlementState = {
     "service_management",
     "recruitment",
     "workflows",
+    "wiki",
   ],
   planSlug: "all_features",
   employeeAccess: {

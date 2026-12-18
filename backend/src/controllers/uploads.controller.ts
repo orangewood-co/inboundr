@@ -51,7 +51,7 @@ const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024;
 const AVATAR_ALLOWED_MIME_TYPES = ["image/webp", "image/jpeg", "image/png"];
 const AVATAR_MAX_FILE_SIZE = 2 * 1024 * 1024;
 const IMAGE_UPLOAD_SCOPES = ["branding", "letterhead", "employee", "attendance"] as const;
-const AUTHENTICATED_UPLOAD_SCOPES = ["form", "customer", "quote", "product", "support", "branding", "letterhead", "employee", "attendance", "asset", "email", "crm", "projects", "rfq"] as const;
+const AUTHENTICATED_UPLOAD_SCOPES = ["form", "customer", "quote", "product", "support", "branding", "letterhead", "employee", "attendance", "asset", "email", "crm", "projects", "rfq", "wiki"] as const;
 // Matches the RFQ attachment extractor's per-file cap.
 const RFQ_UPLOAD_MAX_FILE_SIZE = 8 * 1024 * 1024;
 
@@ -82,13 +82,13 @@ function allowedMimeTypesForScope(scope: string): string[] {
   // CRM note and project-task attachments reuse the email allowlist: same
   // "documents a teammate shares" shape, and notes can be forwarded by email
   // later.
-  if (scope === "email" || scope === "crm" || scope === "projects") return [...EMAIL_ATTACHMENT_ALLOWED_MIME_TYPES];
+  if (scope === "email" || scope === "crm" || scope === "projects" || scope === "wiki") return [...EMAIL_ATTACHMENT_ALLOWED_MIME_TYPES];
   return IMAGE_UPLOAD_SCOPES.includes(scope as any) ? [...BRANDING_ALLOWED_MIME_TYPES] : DEFAULT_ALLOWED_MIME_TYPES;
 }
 
 function maxFileSizeForScope(scope: string, contentType: string): number {
   if (IMAGE_UPLOAD_SCOPES.includes(scope as any)) return BRANDING_MAX_FILE_SIZE;
-  if (scope === "email" || scope === "crm" || scope === "projects") return EMAIL_ATTACHMENT_MAX_FILE_SIZE;
+  if (scope === "email" || scope === "crm" || scope === "projects" || scope === "wiki") return EMAIL_ATTACHMENT_MAX_FILE_SIZE;
   if (scope === "rfq") return RFQ_UPLOAD_MAX_FILE_SIZE;
   if (scope === "support" && (SUPPORT_VIDEO_MIME_TYPES as readonly string[]).includes(contentType)) {
     return SUPPORT_VIDEO_MAX_FILE_SIZE;
@@ -225,7 +225,7 @@ export async function createAuthenticatedPresign(req: Request, res: Response): P
     }
 
     if (
-      (input.scope === "crm" || input.scope === "projects") &&
+      (input.scope === "crm" || input.scope === "projects" || input.scope === "wiki") &&
       isBlockedAttachmentFilename(input.fileName)
     ) {
       res.status(400).json({ error: "This file type is not allowed" });
@@ -247,6 +247,8 @@ export async function createAuthenticatedPresign(req: Request, res: Response): P
                   ? ["notes"]
                   : input.scope === "projects"
                     ? ["tasks"]
+                    : input.scope === "wiki"
+                      ? ["pages"]
           : [];
     const presigned = await createPresignedUpload({
       scope: input.scope,

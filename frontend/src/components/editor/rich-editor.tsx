@@ -71,7 +71,7 @@ const EditorImage = Image.extend({
  * so the server can whitelist exactly that shape, while `data-type` lets
  * TipTap re-parse drafts back into mention nodes.
  */
-const MemberMention = Mention.extend({
+export const MemberMention = Mention.extend({
   addAttributes() {
     const parent = this.parent?.() ?? {}
     return {

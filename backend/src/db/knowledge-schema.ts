@@ -45,6 +45,35 @@ async function provisionSchema(): Promise<void> {
         ON drive_document_chunks
         USING hnsw (embedding vector_cosine_ops)
     `);
+
+    // Wiki pages: retrieval is filtered by space so Chat only ever quotes
+    // pages the asking user can open.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS wiki_page_chunks (
+        id BIGSERIAL PRIMARY KEY,
+        organization_id TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        page_id TEXT NOT NULL,
+        page_title TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        embedding vector(${KNOWLEDGE_EMBEDDING_DIMENSIONS}) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS wiki_page_chunks_org_space_idx
+        ON wiki_page_chunks (organization_id, space_id)
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS wiki_page_chunks_page_idx
+        ON wiki_page_chunks (page_id)
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS wiki_page_chunks_embedding_idx
+        ON wiki_page_chunks
+        USING hnsw (embedding vector_cosine_ops)
+    `);
   } finally {
     client.release();
   }

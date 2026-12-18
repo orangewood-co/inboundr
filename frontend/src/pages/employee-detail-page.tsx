@@ -55,6 +55,7 @@ import type { EmployeeAccessModule } from "@/lib/entitlements"
 import { resolveUploadedImageUrl, uploadCroppedEmployeeImage } from "@/lib/uploaded-image"
 
 import { API_ORIGIN } from "@/lib/env"
+import { WikiMentionsPanel } from "@/components/wiki/wiki-mentions-panel"
 import { formatDate } from "@/lib/format"
 const API_BASE = `${API_ORIGIN}/api/v1/employees`
 const ORGANIZATION_API = `${API_ORIGIN}/api/v1/organization`
@@ -975,6 +976,8 @@ export default function EmployeeDetailPage() {
                   </div>
 
                   <aside className="space-y-6">
+                    <WikiMentionsPanel type="employee" id={employee._id} className="rounded-3xl" />
+
                     <section className="rounded-3xl border bg-card p-5">
                       <h2 className="font-semibold">Module Access</h2>
                       <p className="mt-1 text-sm text-muted-foreground">

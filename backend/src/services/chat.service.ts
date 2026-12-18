@@ -16,6 +16,7 @@ import { createFormTools } from "../tools/form.tool";
 import { createInvoiceTools } from "../tools/invoice.tool";
 import { createKnowledgeTools } from "../tools/knowledge.tool";
 import { createProductTools } from "../tools/product.tool";
+import { createWikiTools } from "../tools/wiki.tool";
 
 const openrouter = createOpenAI({
   apiKey: process.env.OPENROUTER_API_KEY,
@@ -41,6 +42,11 @@ You can answer questions from the user's documents:
 - Use searchKnowledgeBase to retrieve relevant snippets from folders the user marked "Use for chat context" in Drive.
 - Prefer searchKnowledgeBase whenever a question is about the user's own files, documents, manuals, policies, or uploaded content.
 - Base your answer on the retrieved snippets and always cite the source file names. If nothing relevant is found, say so instead of guessing.
+
+You can answer questions from the team's Wiki:
+- Use searchWiki for questions about internal processes, SOPs, policies, decisions, meeting notes, account plans, or anything the team may have written down.
+- When a question could be answered by either Drive documents or the Wiki and you're not sure which, search both.
+- Cite Wiki pages by title as markdown links using the url each match returns, e.g. [Refund Policy](/wiki/abc123). If nothing relevant is found, say so instead of guessing.
 
 You can also help users with forms:
 - Use searchForms to find a form (and its field ids) before updating it or reading its submissions.
@@ -106,6 +112,7 @@ export async function createChatStreamResponse(
     ...createProductTools(context),
     ...createInvoiceTools(context),
     ...createKnowledgeTools(context),
+    ...createWikiTools(context),
     ...createFormTools(context),
     ...frontendTools((input.tools ?? {}) as Parameters<typeof frontendTools>[0]),
   };

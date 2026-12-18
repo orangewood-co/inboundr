@@ -18,6 +18,7 @@ export const EMPLOYEE_ACCESS_MODULES = [
   "assets",
   "service_management",
   "recruitment",
+  "wiki",
 ] as const;
 
 export type EmployeeAccessModule = (typeof EMPLOYEE_ACCESS_MODULES)[number];

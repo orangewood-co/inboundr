@@ -55,6 +55,7 @@ import {
 } from "@/lib/customer-form"
 
 import { API_ORIGIN } from "@/lib/env"
+import { WikiMentionsPanel } from "@/components/wiki/wiki-mentions-panel"
 const API_BASE = `${API_ORIGIN}/api/v1/customers`
 
 interface Customer {
@@ -330,6 +331,8 @@ export default function CustomerDetailPage() {
                     </p>
                   </div>
                 </div>
+
+                <WikiMentionsPanel type="customer" id={customer._id} />
 
                 {/* Metadata */}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-muted/30 px-5 py-3 text-xs text-muted-foreground">

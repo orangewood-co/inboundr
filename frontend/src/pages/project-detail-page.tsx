@@ -64,6 +64,7 @@ import {
   type ProjectTeam,
   type ProjectVisibility,
 } from "@/lib/projects"
+import { WikiMentionsPanel } from "@/components/wiki/wiki-mentions-panel"
 
 type TaskForm = {
   title: string
@@ -690,6 +691,7 @@ export default function ProjectDetailPage() {
           </TabsContent>
 
           <TabsContent value="activity" className="overflow-auto rounded-3xl border bg-card p-4">
+            <WikiMentionsPanel type="project" id={project._id} className="mb-3 rounded-2xl bg-muted/20 p-4" />
             <div className="space-y-3">
               {activities.map((activity) => (
                 <div key={activity._id} className="rounded-2xl border bg-muted/20 p-4">
