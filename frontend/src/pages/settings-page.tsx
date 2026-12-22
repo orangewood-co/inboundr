@@ -525,6 +525,7 @@ const ACCESS_MODULE_OPTIONS: { value: EmployeeAccessModule; label: string }[] = 
   { value: "support", label: "Support" },
   { value: "assets", label: "Assets" },
   { value: "service_management", label: "Service" },
+  { value: "ndas", label: "NDAs" },
 ]
 
 function AccessGroupBadges({ groups }: { groups: AccessGroupSummary[] }) {

@@ -117,13 +117,24 @@ export function storageBucket(): string {
   return getStorageConfig().bucket;
 }
 
-export async function createPresignedUpload(input: PresignUploadInput): Promise<PresignedUpload> {
+export async function createPresignedUpload(
+  input: PresignUploadInput,
+  options: {
+    /**
+     * Signs the declared size into the URL, so storage rejects a body of any
+     * other length. The browser sets Content-Length itself, so callers only
+     * need to declare the file's real size.
+     */
+    bindContentLength?: boolean;
+  } = {}
+): Promise<PresignedUpload> {
   const { bucket } = getStorageConfig();
   const key = createUploadKey(input);
   const command = new PutObjectCommand({
     Bucket: bucket,
     Key: key,
     ContentType: input.contentType,
+    ...(options.bindContentLength ? { ContentLength: input.size } : {}),
   });
   const uploadUrl = await getSignedUrl(getS3Client(), command, {
     expiresIn: PRESIGN_EXPIRES_IN_SECONDS,

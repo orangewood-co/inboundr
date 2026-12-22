@@ -9,6 +9,18 @@ import LinkPage from "./pages/link-page"
 import NotFound from "./pages/not-found"
 import SupportPage from "./pages/support-page"
 import CareersPage from "./pages/careers-page"
+// The signing page pulls in the PDF renderer, so SignRoute loads it on demand
+// and the other embed surfaces stay small.
+import { SignRoute } from "./pages/sign-route"
+
+/** A mangled link (say, cut off inside a %-escape) reads as no token at all. */
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return null
+  }
+}
 
 const path = window.location.pathname.replace(/\/+$/, "")
 const params = new URLSearchParams(window.location.search)
@@ -19,6 +31,7 @@ const attendanceMatch = path.match(/^\/attendance\/(.+)$/)
 const driveMatch = path.match(/^\/d\/(.+)$/)
 const supportMatch = path.match(/^\/support\/(.+)$/)
 const careersMatch = path.match(/^\/careers\/([^/]+)(?:\/(?:jobs\/)?([^/]+))?$/)
+const signMatch = path.match(/^\/sign\/([^/]+)$/)
 
 let page: React.ReactNode
 if (careersMatch) {
@@ -43,6 +56,14 @@ if (careersMatch) {
   page = <LinkPage code={linkMatch[1]} />
 } else if (driveMatch) {
   page = <DriveSharePage token={driveMatch[1]} />
+} else if (signMatch) {
+  // The address carries the signer's secret token, so nothing this page loads
+  // or links to is told where the request came from.
+  const referrer = document.createElement("meta")
+  referrer.name = "referrer"
+  referrer.content = "no-referrer"
+  document.head.append(referrer)
+  page = <SignRoute token={decodeSegment(signMatch[1])} />
 } else {
   page = <NotFound />
 }

@@ -23,6 +23,7 @@ import { Route as ReceivablesRouteImport } from './routes/receivables'
 import { Route as ProjectsRouteImport } from './routes/projects'
 import { Route as ProductsRouteImport } from './routes/products'
 import { Route as OrdersRouteImport } from './routes/orders'
+import { Route as NdasRouteImport } from './routes/ndas'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LinksRouteImport } from './routes/links'
 import { Route as InvoicesRouteImport } from './routes/invoices'
@@ -39,6 +40,7 @@ import { Route as AssetsRouteImport } from './routes/assets'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SupportIndexRouteImport } from './routes/support.index'
+import { Route as NdasIndexRouteImport } from './routes/ndas.index'
 import { Route as LinksIndexRouteImport } from './routes/links.index'
 import { Route as InvoicesIndexRouteImport } from './routes/invoices.index'
 import { Route as FormsIndexRouteImport } from './routes/forms.index'
@@ -56,6 +58,9 @@ import { Route as ProjectsIdRouteImport } from './routes/projects_.$id'
 import { Route as ProductsSettingsRouteImport } from './routes/products_.settings'
 import { Route as ProductsImportRouteImport } from './routes/products_.import'
 import { Route as ProductsDuplicatesRouteImport } from './routes/products_.duplicates'
+import { Route as NdasTemplatesRouteImport } from './routes/ndas.templates'
+import { Route as NdasNewRouteImport } from './routes/ndas.new'
+import { Route as NdasIdRouteImport } from './routes/ndas.$id'
 import { Route as LinksCreateRouteImport } from './routes/links.create'
 import { Route as LinksIdRouteImport } from './routes/links.$id'
 import { Route as InvoicesNewRouteImport } from './routes/invoices.new'
@@ -155,6 +160,11 @@ const OrdersRoute = OrdersRouteImport.update({
   path: '/orders',
   getParentRoute: () => rootRouteImport,
 } as any)
+const NdasRoute = NdasRouteImport.update({
+  id: '/ndas',
+  path: '/ndas',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -234,6 +244,11 @@ const SupportIndexRoute = SupportIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => SupportRoute,
+} as any)
+const NdasIndexRoute = NdasIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => NdasRoute,
 } as any)
 const LinksIndexRoute = LinksIndexRouteImport.update({
   id: '/',
@@ -319,6 +334,21 @@ const ProductsDuplicatesRoute = ProductsDuplicatesRouteImport.update({
   id: '/products_/duplicates',
   path: '/products/duplicates',
   getParentRoute: () => rootRouteImport,
+} as any)
+const NdasTemplatesRoute = NdasTemplatesRouteImport.update({
+  id: '/templates',
+  path: '/templates',
+  getParentRoute: () => NdasRoute,
+} as any)
+const NdasNewRoute = NdasNewRouteImport.update({
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => NdasRoute,
+} as any)
+const NdasIdRoute = NdasIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => NdasRoute,
 } as any)
 const LinksCreateRoute = LinksCreateRouteImport.update({
   id: '/create',
@@ -479,6 +509,7 @@ export interface FileRoutesByFullPath {
   '/invoices': typeof InvoicesRouteWithChildren
   '/links': typeof LinksRouteWithChildren
   '/login': typeof LoginRoute
+  '/ndas': typeof NdasRouteWithChildren
   '/orders': typeof OrdersRoute
   '/products': typeof ProductsRoute
   '/projects': typeof ProjectsRoute
@@ -512,6 +543,9 @@ export interface FileRoutesByFullPath {
   '/invoices/new': typeof InvoicesNewRoute
   '/links/$id': typeof LinksIdRoute
   '/links/create': typeof LinksCreateRoute
+  '/ndas/$id': typeof NdasIdRoute
+  '/ndas/new': typeof NdasNewRoute
+  '/ndas/templates': typeof NdasTemplatesRoute
   '/products/duplicates': typeof ProductsDuplicatesRoute
   '/products/import': typeof ProductsImportRoute
   '/products/settings': typeof ProductsSettingsRoute
@@ -529,6 +563,7 @@ export interface FileRoutesByFullPath {
   '/forms/': typeof FormsIndexRoute
   '/invoices/': typeof InvoicesIndexRoute
   '/links/': typeof LinksIndexRoute
+  '/ndas/': typeof NdasIndexRoute
   '/support/': typeof SupportIndexRoute
   '/admin/feedback/$id': typeof AdminFeedbackIdRoute
   '/admin/organizations/$id': typeof AdminOrganizationsIdRoute
@@ -584,6 +619,9 @@ export interface FileRoutesByTo {
   '/invoices/new': typeof InvoicesNewRoute
   '/links/$id': typeof LinksIdRoute
   '/links/create': typeof LinksCreateRoute
+  '/ndas/$id': typeof NdasIdRoute
+  '/ndas/new': typeof NdasNewRoute
+  '/ndas/templates': typeof NdasTemplatesRoute
   '/products/duplicates': typeof ProductsDuplicatesRoute
   '/products/import': typeof ProductsImportRoute
   '/products/settings': typeof ProductsSettingsRoute
@@ -601,6 +639,7 @@ export interface FileRoutesByTo {
   '/forms': typeof FormsIndexRoute
   '/invoices': typeof InvoicesIndexRoute
   '/links': typeof LinksIndexRoute
+  '/ndas': typeof NdasIndexRoute
   '/support': typeof SupportIndexRoute
   '/admin/feedback/$id': typeof AdminFeedbackIdRoute
   '/admin/organizations/$id': typeof AdminOrganizationsIdRoute
@@ -629,6 +668,7 @@ export interface FileRoutesById {
   '/invoices': typeof InvoicesRouteWithChildren
   '/links': typeof LinksRouteWithChildren
   '/login': typeof LoginRoute
+  '/ndas': typeof NdasRouteWithChildren
   '/orders': typeof OrdersRoute
   '/products': typeof ProductsRoute
   '/projects': typeof ProjectsRoute
@@ -662,6 +702,9 @@ export interface FileRoutesById {
   '/invoices/new': typeof InvoicesNewRoute
   '/links/$id': typeof LinksIdRoute
   '/links/create': typeof LinksCreateRoute
+  '/ndas/$id': typeof NdasIdRoute
+  '/ndas/new': typeof NdasNewRoute
+  '/ndas/templates': typeof NdasTemplatesRoute
   '/products_/duplicates': typeof ProductsDuplicatesRoute
   '/products_/import': typeof ProductsImportRoute
   '/products_/settings': typeof ProductsSettingsRoute
@@ -679,6 +722,7 @@ export interface FileRoutesById {
   '/forms/': typeof FormsIndexRoute
   '/invoices/': typeof InvoicesIndexRoute
   '/links/': typeof LinksIndexRoute
+  '/ndas/': typeof NdasIndexRoute
   '/support/': typeof SupportIndexRoute
   '/admin_/feedback/$id': typeof AdminFeedbackIdRoute
   '/admin_/organizations/$id': typeof AdminOrganizationsIdRoute
@@ -708,6 +752,7 @@ export interface FileRouteTypes {
     | '/invoices'
     | '/links'
     | '/login'
+    | '/ndas'
     | '/orders'
     | '/products'
     | '/projects'
@@ -741,6 +786,9 @@ export interface FileRouteTypes {
     | '/invoices/new'
     | '/links/$id'
     | '/links/create'
+    | '/ndas/$id'
+    | '/ndas/new'
+    | '/ndas/templates'
     | '/products/duplicates'
     | '/products/import'
     | '/products/settings'
@@ -758,6 +806,7 @@ export interface FileRouteTypes {
     | '/forms/'
     | '/invoices/'
     | '/links/'
+    | '/ndas/'
     | '/support/'
     | '/admin/feedback/$id'
     | '/admin/organizations/$id'
@@ -813,6 +862,9 @@ export interface FileRouteTypes {
     | '/invoices/new'
     | '/links/$id'
     | '/links/create'
+    | '/ndas/$id'
+    | '/ndas/new'
+    | '/ndas/templates'
     | '/products/duplicates'
     | '/products/import'
     | '/products/settings'
@@ -830,6 +882,7 @@ export interface FileRouteTypes {
     | '/forms'
     | '/invoices'
     | '/links'
+    | '/ndas'
     | '/support'
     | '/admin/feedback/$id'
     | '/admin/organizations/$id'
@@ -857,6 +910,7 @@ export interface FileRouteTypes {
     | '/invoices'
     | '/links'
     | '/login'
+    | '/ndas'
     | '/orders'
     | '/products'
     | '/projects'
@@ -890,6 +944,9 @@ export interface FileRouteTypes {
     | '/invoices/new'
     | '/links/$id'
     | '/links/create'
+    | '/ndas/$id'
+    | '/ndas/new'
+    | '/ndas/templates'
     | '/products_/duplicates'
     | '/products_/import'
     | '/products_/settings'
@@ -907,6 +964,7 @@ export interface FileRouteTypes {
     | '/forms/'
     | '/invoices/'
     | '/links/'
+    | '/ndas/'
     | '/support/'
     | '/admin_/feedback/$id'
     | '/admin_/organizations/$id'
@@ -935,6 +993,7 @@ export interface RootRouteChildren {
   InvoicesRoute: typeof InvoicesRouteWithChildren
   LinksRoute: typeof LinksRouteWithChildren
   LoginRoute: typeof LoginRoute
+  NdasRoute: typeof NdasRouteWithChildren
   OrdersRoute: typeof OrdersRoute
   ProductsRoute: typeof ProductsRoute
   ProjectsRoute: typeof ProjectsRoute
@@ -1085,6 +1144,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrdersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/ndas': {
+      id: '/ndas'
+      path: '/ndas'
+      fullPath: '/ndas'
+      preLoaderRoute: typeof NdasRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -1196,6 +1262,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/support/'
       preLoaderRoute: typeof SupportIndexRouteImport
       parentRoute: typeof SupportRoute
+    }
+    '/ndas/': {
+      id: '/ndas/'
+      path: '/'
+      fullPath: '/ndas/'
+      preLoaderRoute: typeof NdasIndexRouteImport
+      parentRoute: typeof NdasRoute
     }
     '/links/': {
       id: '/links/'
@@ -1315,6 +1388,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/products/duplicates'
       preLoaderRoute: typeof ProductsDuplicatesRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/ndas/templates': {
+      id: '/ndas/templates'
+      path: '/templates'
+      fullPath: '/ndas/templates'
+      preLoaderRoute: typeof NdasTemplatesRouteImport
+      parentRoute: typeof NdasRoute
+    }
+    '/ndas/new': {
+      id: '/ndas/new'
+      path: '/new'
+      fullPath: '/ndas/new'
+      preLoaderRoute: typeof NdasNewRouteImport
+      parentRoute: typeof NdasRoute
+    }
+    '/ndas/$id': {
+      id: '/ndas/$id'
+      path: '/$id'
+      fullPath: '/ndas/$id'
+      preLoaderRoute: typeof NdasIdRouteImport
+      parentRoute: typeof NdasRoute
     }
     '/links/create': {
       id: '/links/create'
@@ -1557,6 +1651,22 @@ const LinksRouteChildren: LinksRouteChildren = {
 
 const LinksRouteWithChildren = LinksRoute._addFileChildren(LinksRouteChildren)
 
+interface NdasRouteChildren {
+  NdasIdRoute: typeof NdasIdRoute
+  NdasNewRoute: typeof NdasNewRoute
+  NdasTemplatesRoute: typeof NdasTemplatesRoute
+  NdasIndexRoute: typeof NdasIndexRoute
+}
+
+const NdasRouteChildren: NdasRouteChildren = {
+  NdasIdRoute: NdasIdRoute,
+  NdasNewRoute: NdasNewRoute,
+  NdasTemplatesRoute: NdasTemplatesRoute,
+  NdasIndexRoute: NdasIndexRoute,
+}
+
+const NdasRouteWithChildren = NdasRoute._addFileChildren(NdasRouteChildren)
+
 interface SupportRouteChildren {
   SupportTicketIdRoute: typeof SupportTicketIdRoute
   SupportIndexRoute: typeof SupportIndexRoute
@@ -1600,6 +1710,7 @@ const rootRouteChildren: RootRouteChildren = {
   InvoicesRoute: InvoicesRouteWithChildren,
   LinksRoute: LinksRouteWithChildren,
   LoginRoute: LoginRoute,
+  NdasRoute: NdasRouteWithChildren,
   OrdersRoute: OrdersRoute,
   ProductsRoute: ProductsRoute,
   ProjectsRoute: ProjectsRoute,

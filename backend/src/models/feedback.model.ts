@@ -55,6 +55,7 @@ export const FEEDBACK_MODULES = [
   "projects",
   "forms",
   "links",
+  "ndas",
   "drive",
   "settings",
 ] as const;

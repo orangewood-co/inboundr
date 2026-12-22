@@ -49,6 +49,8 @@ import workflowRouter from "./routes/workflow.route";
 import recruitmentRouter from "./routes/recruitment.route";
 import publicRecruitmentRouter from "./routes/public-recruitment.route";
 import publicWaitlistRouter from "./routes/public-waitlist.route";
+import ndaRouter from "./routes/nda.route";
+import publicNdaRouter from "./routes/public-nda.route";
 import { connectDB, disconnectDB } from "./config/database.config";
 import { closePostgresPool } from "./db/postgres";
 import { ensureKnowledgeSchema } from "./db/knowledge-schema";
@@ -76,6 +78,7 @@ import { startDigestCron } from "./jobs/digest-cron";
 import { startEmailReconciliationCron } from "./jobs/email-reconciliation-cron";
 import { startPaymentReminderCron } from "./jobs/payment-reminder-cron";
 import { startCrmActivityReminderCron } from "./jobs/crm-activity-reminder-cron";
+import { startNdaCron } from "./jobs/nda-cron";
 import { startRecruitmentRankingWorker } from "./services/recruitment-ranking.service";
 import { startRecruitmentAcknowledgementWorker } from "./services/recruitment-acknowledgement.service";
 import { backfillRFQThreadIds } from "./services/rfq.service";
@@ -106,6 +109,10 @@ app.use("/api/v1/products/import", express.json({ limit: "1mb" }));
 // Composed replies carry an HTML body, a quoted chain and possibly inline
 // images, which the default 100kb limit rejects with an opaque 413.
 app.use("/api/v1/email", express.json({ limit: "10mb" }));
+// NDA templates carry full agreement wording, and a signing submission
+// carries the signer's signature and initials as PNG data URLs.
+app.use("/api/v1/ndas", express.json({ limit: "1mb" }));
+app.use("/api/v1/public/ndas", express.json({ limit: "2mb" }));
 app.use(express.json());
 
 app.get("/health", (req: Request, res: Response) => {
@@ -132,6 +139,7 @@ app.use("/api/v1/organization", organizationRouter);
 app.use("/api/v1/admin", adminRouter);
 app.use("/api/v1/forms", formsRouter);
 app.use("/api/v1/links", linksRouter);
+app.use("/api/v1/ndas", ndaRouter);
 app.use("/api/v1/uploads", uploadsRouter);
 app.use("/api/v1/drive", driveRouter);
 app.use("/api/v1/invoices", invoiceRouter);
@@ -156,6 +164,7 @@ app.use("/api/v1/public/attendance", publicAttendanceRouter);
 app.use("/api/v1/public/support", publicSupportRouter);
 app.use("/api/v1/public/recruitment", publicRecruitmentRouter);
 app.use("/api/v1/public/waitlist", publicWriteLimiter, publicWaitlistRouter);
+app.use("/api/v1/public/ndas", publicNdaRouter);
 app.use("/l", publicReadLimiter, publicLinksRouter);
 app.use("/f", publicReadLimiter, formShareRouter);
 app.use("/api/v1/stats", statsRouter);
@@ -202,6 +211,7 @@ export async function initializeServices(): Promise<void> {
   startEmailReconciliationCron();
   startPaymentReminderCron();
   startCrmActivityReminderCron();
+  startNdaCron();
   startCallRecordingCron();
   startRecruitmentRankingWorker();
   startRecruitmentAcknowledgementWorker();

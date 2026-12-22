@@ -102,6 +102,23 @@ export const linkUnlockLimiter = createLimiter({
 });
 
 /**
+ * NDA signing page. Reads cover the session plus the PDF itself, and a whole
+ * office may sign from one NAT IP, so both buckets are roomier than the
+ * generic public limiters.
+ */
+export const ndaSigningReadLimiter = createLimiter({
+  windowMs: MINUTE,
+  limit: 120,
+  message: "Too many requests. Please try again later.",
+});
+
+export const ndaSigningWriteLimiter = createLimiter({
+  windowMs: 15 * MINUTE,
+  limit: 40,
+  message: "Too many attempts. Please try again later.",
+});
+
+/**
  * Streaming AI chat costs real LLM money per request. Keyed by user id
  * (the route requires auth) with an IP fallback.
  */
@@ -131,6 +148,14 @@ export const recruitmentRerankLimiter = createLimiter({
   windowMs: 60 * MINUTE,
   limit: 30,
   message: "Too many recruitment ranking requests. Please try again later.",
+  keyGenerator: authenticatedUserKey,
+});
+
+/** Every NDA signer correction emails a fresh signing link, so each user gets a small budget. */
+export const ndaSignerCorrectionLimiter = createLimiter({
+  windowMs: 60 * MINUTE,
+  limit: 20,
+  message: "Too many signer changes. Please try again later.",
   keyGenerator: authenticatedUserKey,
 });
 

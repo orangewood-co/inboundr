@@ -18,7 +18,7 @@ import { adminMeQueryOptions } from "@/lib/queries/admin"
 import { ProBadge } from "@/components/pro-badge"
 import { useEntitlements, type EmployeeAccessModule, type FeatureKey } from "@/lib/entitlements"
 import { useOrganizationBranding } from "@/lib/organization-branding"
-import { BotMessageSquareIcon, BriefcaseBusinessIcon, CircleDollarSignIcon, ClipboardListIcon, FileCheckIcon, FileTextIcon, FolderKanbanIcon, HandshakeIcon, HardDriveIcon, HeadsetIcon, IdCardIcon, InboxIcon, LinkIcon, MonitorCogIcon, PackageIcon, ReceiptTextIcon, Settings2Icon, ShieldCheckIcon, UsersIcon, WorkflowIcon, WrenchIcon } from "lucide-react"
+import { BotMessageSquareIcon, BriefcaseBusinessIcon, CircleDollarSignIcon, ClipboardListIcon, FileCheckIcon, FileSignatureIcon, FileTextIcon, FolderKanbanIcon, HandshakeIcon, HardDriveIcon, HeadsetIcon, IdCardIcon, InboxIcon, LinkIcon, MonitorCogIcon, PackageIcon, ReceiptTextIcon, Settings2Icon, ShieldCheckIcon, UsersIcon, WorkflowIcon, WrenchIcon } from "lucide-react"
 
 type SidebarNavItem = {
   title: string
@@ -176,6 +176,13 @@ const data: { navMain: SidebarCategory[] } = {
           icon: <LinkIcon />,
           feature: "links",
           module: "links",
+        },
+        {
+          title: "NDAs",
+          url: "/ndas",
+          icon: <FileSignatureIcon />,
+          feature: "ndas",
+          module: "ndas",
         },
         {
           title: "Workflows",

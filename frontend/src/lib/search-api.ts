@@ -3,6 +3,7 @@ import {
   BoxIcon,
   ClipboardIcon,
   FileIcon,
+  FileSignatureIcon,
   FileTextIcon,
   FolderKanbanIcon,
   LifeBuoyIcon,
@@ -28,6 +29,7 @@ export type SearchResultType =
   | "ticket"
   | "form"
   | "link"
+  | "nda"
   | "driveFile"
 
 export interface SearchResult {
@@ -50,6 +52,7 @@ export type SearchGroupKey =
   | "tickets"
   | "forms"
   | "links"
+  | "ndas"
   | "driveFiles"
 
 export interface SearchResponse {
@@ -76,6 +79,7 @@ export const SEARCH_GROUPS: SearchGroup[] = [
   { key: "tickets", label: "Tickets", icon: LifeBuoyIcon },
   { key: "forms", label: "Forms", icon: ClipboardIcon },
   { key: "links", label: "Links", icon: LinkIcon },
+  { key: "ndas", label: "NDAs", icon: FileSignatureIcon },
   { key: "driveFiles", label: "Drive Files", icon: FileIcon },
 ]
 

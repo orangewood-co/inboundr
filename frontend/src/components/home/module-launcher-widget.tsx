@@ -7,6 +7,7 @@ import {
   BriefcaseBusinessIcon,
   CircleDollarSignIcon,
   ClipboardListIcon,
+  FileSignatureIcon,
   FolderKanbanIcon,
   HandshakeIcon,
   HardDriveIcon,
@@ -45,6 +46,7 @@ const launcherTiles: LauncherTile[] = [
   { title: "Assets", description: "Track company equipment", url: "/assets", icon: MonitorCogIcon, feature: "assets", module: "assets" },
   { title: "Forms", description: "Collect structured responses", url: "/forms", icon: ClipboardListIcon, feature: "forms", module: "forms" },
   { title: "Links", description: "Share and shorten links", url: "/links", icon: LinkIcon, feature: "links", module: "links" },
+  { title: "NDAs", description: "Send agreements for signature", url: "/ndas", icon: FileSignatureIcon, feature: "ndas", module: "ndas" },
   { title: "Drive", description: "Store and share files", url: "/drive", icon: HardDriveIcon, feature: "drive", module: "drive" },
 ]
 

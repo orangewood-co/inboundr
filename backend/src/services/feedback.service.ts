@@ -49,6 +49,7 @@ const MODULE_LABELS: Record<FeedbackModule, string> = {
   forms: "Forms",
   links: "Links",
   drive: "Drive",
+  ndas: "NDAs",
   settings: "Settings",
 };
 
